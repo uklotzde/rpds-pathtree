@@ -1050,7 +1050,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             // Verify invariants
             debug_assert_eq!(
                 nodes_count,
-                1 + self.root_node().node.descendants_count(self)
+                1 + self.descendant_nodes_count(self.root_node())
             );
             debug_assert_eq!(nodes_count, self.nodes().count());
         }
@@ -1110,8 +1110,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// Returns 0 if the tree does not contain a node with this id.
     #[must_use]
     pub fn descendant_nodes_count(&self, node: &Arc<TreeNode<T>>) -> usize {
-        self.lookup_node(node.id)
-            .map_or(0, |node| node.node.descendants_count(self))
+        self.descendant_nodes(node).count()
     }
 }
 

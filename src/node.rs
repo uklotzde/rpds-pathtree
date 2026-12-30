@@ -5,8 +5,6 @@ use std::borrow::Borrow as _;
 
 use crate::{HalfEdge, HashMap, PathTree, PathTreeTypes};
 
-const DESCENDANTS_ITER_STACK_CAPACITY: usize = 1024;
-
 #[derive(Debug, Clone)]
 pub enum NodeValue<T: PathTreeTypes> {
     Inner(T::InnerValue),
@@ -121,13 +119,6 @@ where
             Self::Leaf(_) => DepthFirstDescendantsIter::empty(tree),
         }
     }
-
-    pub(crate) fn descendants_count<'a>(&'a self, tree: &'a PathTree<T>) -> usize {
-        match self {
-            Self::Inner(inner) => inner.descendants_count(tree),
-            Self::Leaf(_) => 0,
-        }
-    }
 }
 
 /// Intrinsic data of an inner node.
@@ -181,7 +172,7 @@ where
     }
 
     fn descendants<'a>(&'a self, tree: &'a PathTree<T>) -> DepthFirstDescendantsIter<'a, T> {
-        let mut iter = DepthFirstDescendantsIter::new(tree, DESCENDANTS_ITER_STACK_CAPACITY);
+        let mut iter = DepthFirstDescendantsIter::empty(tree);
         iter.push_parent(self);
         iter
     }
@@ -212,16 +203,11 @@ impl<'a, T> DepthFirstDescendantsIter<'a, T>
 where
     T: PathTreeTypes,
 {
-    fn new(tree: &'a PathTree<T>, stack_capacity: usize) -> Self {
-        let children_stack = Vec::with_capacity(stack_capacity);
+    pub(crate) const fn empty(tree: &'a PathTree<T>) -> Self {
         Self {
             tree,
-            children_stack,
+            children_stack: Vec::new(),
         }
-    }
-
-    pub(crate) fn empty(tree: &'a PathTree<T>) -> Self {
-        Self::new(tree, 0)
     }
 
     fn push_parent(&mut self, parent: &'a InnerNode<T>) {
