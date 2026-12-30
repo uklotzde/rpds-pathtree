@@ -3,7 +3,7 @@
 
 use std::borrow::Borrow as _;
 
-use crate::{HalfEdge, HashMap, PathTree, PathTreeTypes, new_hash_map};
+use crate::{HalfEdge, HashMap, PathTree, PathTreeTypes};
 
 const DESCENDANTS_ITER_STACK_CAPACITY: usize = 1024;
 
@@ -147,7 +147,7 @@ where
     /// Create an empty inner node with no children
     pub(crate) fn new(value: T::InnerValue) -> Self {
         Self {
-            children: new_hash_map(),
+            children: HashMap::default(),
             value,
         }
     }

@@ -23,18 +23,8 @@ pub use self::tree::{
 #[cfg(feature = "sync")]
 type HashMap<K, V> = rpds::HashTrieMapSync<K, V>;
 
-#[cfg(feature = "sync")]
-fn new_hash_map<K: std::hash::Hash + Eq, V>() -> rpds::HashTrieMapSync<K, V> {
-    rpds::HashTrieMapSync::new_sync()
-}
-
 #[cfg(not(feature = "sync"))]
 type HashMap<K, V> = rpds::HashTrieMap<K, V>;
-
-#[cfg(not(feature = "sync"))]
-fn new_hash_map<K: std::hash::Hash + Eq, V>() -> rpds::HashTrieMap<K, V> {
-    rpds::HashTrieMap::new()
-}
 
 #[cfg(test)]
 mod tests;

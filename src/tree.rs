@@ -7,7 +7,7 @@ use derive_more::{Display, Error};
 
 use crate::{
     DepthFirstDescendantsIter, HalfEdge, HalfEdgeOwned, HalfEdgeTreeNode, HashMap, InnerNode,
-    LeafNode, Node, NodeValue, PathSegment, RootPath, SegmentedPath, new_hash_map,
+    LeafNode, Node, NodeValue, PathSegment, RootPath, SegmentedPath,
 };
 
 pub trait NewNodeId<T> {
@@ -222,7 +222,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             parent: None,
             node: Node::from_value_without_children(root_node_value),
         };
-        let mut nodes = new_hash_map();
+        let mut nodes = HashMap::default();
         nodes.insert_mut(root_node_id, Arc::new(root_node));
         Self {
             root_node_id,
