@@ -6,8 +6,8 @@ use std::{borrow::Borrow, fmt, hash::Hash, marker::PhantomData, num::NonZeroUsiz
 use derive_more::{Display, Error};
 
 use crate::{
-    HalfEdge, HalfEdgeOwned, HalfEdgeTreeNode, HashMap, InnerNode, LeafNode, Node, NodeValue,
-    PathSegment, RootPath, SegmentedPath, new_hash_map,
+    DepthFirstDescendantsIter, HalfEdge, HalfEdgeOwned, HalfEdgeTreeNode, HashMap, InnerNode,
+    LeafNode, Node, NodeValue, PathSegment, RootPath, SegmentedPath, new_hash_map,
 };
 
 pub trait NewNodeId<T> {
@@ -1079,19 +1079,27 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// The ordering of nodes is undefined and an implementation detail. Only parent
     /// nodes are guaranteed to be visited before their children.
+    ///
+    /// The node is identified by its id, i.e. the given node might be outdated.
+    /// The iterator is empty if the tree does not contain a node with this id.
     pub fn descendant_nodes<'a>(
         &'a self,
         node: &'a Arc<TreeNode<T>>,
     ) -> impl Iterator<Item = HalfEdge<'a, T>> {
-        debug_assert!(self.contains_node(node));
-        node.node.descendants(self)
+        self.lookup_node(node.id).map_or_else(
+            || DepthFirstDescendantsIter::empty(self),
+            |node| node.node.descendants(self),
+        )
     }
 
     /// Number of child nodes of the given node (recursively).
+    ///
+    /// The node is identified by its id, i.e. the given node might be outdated.
+    /// Returns 0 if the tree does not contain a node with this id.
     #[must_use]
     pub fn descendant_nodes_count(&self, node: &Arc<TreeNode<T>>) -> usize {
-        debug_assert!(self.contains_node(node));
-        node.node.descendants_count(self)
+        self.lookup_node(node.id)
+            .map_or(0, |node| node.node.descendants_count(self))
     }
 }
 

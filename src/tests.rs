@@ -1589,3 +1589,33 @@ fn modify_tree_with_removed_node_fails() {
     assert_eq!(2, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);
 }
+
+#[test]
+fn descendants_of_outdated_nodes() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar", "/baz"]);
+    let outdated_root_node = Arc::clone(path_tree.root_node());
+    let removed_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
+    path_tree.remove_subtree_by_id(removed_node.id).unwrap();
+
+    // The descendants of the current node are returned.
+    let remaining_node_id = find_node(&path_tree, "/baz").unwrap().id;
+    assert_eq!(
+        vec![remaining_node_id],
+        path_tree
+            .descendant_nodes(&outdated_root_node)
+            .map(|edge| edge.node_id)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(1, path_tree.descendant_nodes_count(&outdated_root_node));
+
+    // Nodes that do not exist have no descendants.
+    assert_eq!(0, path_tree.descendant_nodes(&removed_node).count());
+    assert_eq!(0, path_tree.descendant_nodes_count(&removed_node));
+
+    // Missing children of an outdated inner node are not counted.
+    let crate::Node::Inner(outdated_inner_node) = &outdated_root_node.node else {
+        unreachable!();
+    };
+    assert_eq!(2, outdated_inner_node.children_count());
+    assert_eq!(1, outdated_inner_node.descendants_count(&path_tree));
+}

@@ -188,7 +188,8 @@ where
 
     /// Number of descendants of this node
     ///
-    /// Recursively counts all descendants of this node.
+    /// Recursively counts all descendants of this node. Children that do not
+    /// exist in the given tree are ignored, e.g. if this node is outdated.
     ///
     /// More efficient than `descendants().count()`.
     pub fn descendants_count<'a>(&'a self, tree: &'a PathTree<T>) -> usize {
@@ -202,10 +203,9 @@ where
                  node_id,
              }| {
                 count
-                    + 1
                     + tree
                         .lookup_node(node_id)
-                        .map_or(0, |node| node.node.descendants_count(tree))
+                        .map_or(0, |node| 1 + node.node.descendants_count(tree))
             },
         )
     }
@@ -235,7 +235,7 @@ where
         }
     }
 
-    fn empty(tree: &'a PathTree<T>) -> Self {
+    pub(crate) fn empty(tree: &'a PathTree<T>) -> Self {
         Self::new(tree, 0)
     }
 
@@ -255,9 +255,13 @@ where
     type Item = HalfEdge<'a, T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let child = self.children_stack.pop()?;
-        let Some(node) = self.tree.lookup_node(child.node_id) else {
-            unreachable!("child node not found: {node_id}", node_id = child.node_id);
+        // Skip children that do not exist in the tree. This could only happen
+        // when starting from an outdated node.
+        let (child, node) = loop {
+            let child = self.children_stack.pop()?;
+            if let Some(node) = self.tree.lookup_node(child.node_id) {
+                break (child, node);
+            }
         };
         match &node.node {
             Node::Inner(inner) => {
