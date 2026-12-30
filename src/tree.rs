@@ -1015,14 +1015,10 @@ impl<T: PathTreeTypes> PathTree<T> {
                 node_ids_to_remove.push(node.id);
             }
         }
-        // Remove the subtrees in reverse order of the depth of their root node.
-        node_ids_to_remove.sort_by(|lhs_id, rhs_id| {
-            let lhs_node = self.get_node(*lhs_id);
-            let rhs_node = self.get_node(*rhs_id);
-            let lhs_depth = self.ancestor_nodes_count(lhs_node);
-            let rhs_depth = self.ancestor_nodes_count(rhs_node);
-            lhs_depth.cmp(&rhs_depth)
-        });
+        // Remove the topmost subtrees first. Nodes that have already been removed
+        // together with an ancestor are then skipped.
+        node_ids_to_remove
+            .sort_by_cached_key(|node_id| self.ancestor_nodes_count(self.get_node(*node_id)));
         for node_id in node_ids_to_remove {
             self.remove_subtree_by_id(node_id);
         }
