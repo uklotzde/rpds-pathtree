@@ -1451,3 +1451,39 @@ fn ancestors_of_outdated_nodes() {
     assert_eq!(0, path_tree.ancestor_nodes(&outdated_node).count());
     assert_eq!(0, path_tree.ancestor_nodes_count(&outdated_node));
 }
+
+#[test]
+fn modifying_tree_does_not_affect_snapshots() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar", "/foo/baz"]);
+    let snapshot = path_tree.clone();
+    let foo = Arc::clone(find_node(&path_tree, "/foo").unwrap());
+
+    // Add, rename, graft, and remove children of "/foo".
+    path_tree
+        .insert_or_update_node_value(
+            &SlashPath::new(Cow::Borrowed("/foo/new/leaf")),
+            NodeValue::Leaf(1),
+            &mut || -1,
+            |_| None,
+        )
+        .unwrap();
+    path_tree
+        .insert_or_update_child_node_value(&foo, "bar2", Some("bar"), NodeValue::Leaf(2))
+        .unwrap();
+    path_tree
+        .insert_or_replace_subtree(&foo, "sub", None, new_tree_with_leaf_nodes(&["/a/b"]))
+        .unwrap();
+    let baz_id = find_node(&path_tree, "/foo/baz").unwrap().id;
+    path_tree.remove_subtree_by_id(baz_id).unwrap();
+
+    assert_all_nodes_reachable(&path_tree);
+    assert!(find_node(&path_tree, "/foo/sub/a/b").is_some());
+    assert!(!path_tree.contains_node(&foo));
+
+    assert_all_nodes_reachable(&snapshot);
+    assert_eq!(4, snapshot.nodes_count().get());
+    assert!(snapshot.contains_node(&foo));
+    assert_eq!(2, foo.node.children_count());
+    assert!(find_node(&snapshot, "/foo/bar").is_some());
+    assert!(find_node(&snapshot, "/foo/baz").is_some());
+}

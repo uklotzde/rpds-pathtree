@@ -171,13 +171,13 @@ where
     new_node_id: T::NewNodeId,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct TreeNodeParentChildContext<'a, T>
 where
     T: PathTreeTypes,
 {
-    parent_node: Option<Arc<TreeNode<T>>>,
-    child_path_segment: Option<&'a T::PathSegment>,
+    parent_node: Arc<TreeNode<T>>,
+    child_path_segment: &'a T::PathSegment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,72 +403,36 @@ impl<T: PathTreeTypes> PathTree<T> {
     where
         P: RootPath<T::PathSegment> + ?Sized,
     {
-        if child_path.is_root() {
-            return Ok(TreeNodeParentChildContext {
-                parent_node: None,
-                child_path_segment: None,
-            });
-        }
+        debug_assert!(!child_path.is_root());
         let mut try_clone_leaf_into_inner_value = Some(try_clone_leaf_into_inner_value);
         let mut next_parent_node = Arc::clone(self.root_node());
         let (parent_path_segments, child_path_segment) = child_path.parent_child_segments();
-        debug_assert!(child_path_segment.is_some());
+        let child_path_segment = child_path_segment.expect("child path segment should exist");
         for path_segment in parent_path_segments {
-            next_parent_node = match try_replace_leaf_with_inner_node(
+            next_parent_node = try_replace_leaf_with_inner_node(
                 &mut self.nodes,
                 next_parent_node,
                 &mut try_clone_leaf_into_inner_value,
-            ) {
-                Ok(next_parent_node) => next_parent_node,
-                Err(parent_node) => {
-                    return Err(TreeNodeParentChildPathConflict {
-                        parent_node,
-                        child_path_segment: T::path_segment_to_owned(path_segment),
-                    });
-                }
-            };
-            let Node::Inner(inner_node) = &next_parent_node.node else {
-                break;
-            };
-            let child_node = inner_node
-                .children
-                .get(path_segment)
-                .map(|node_id| self.get_node(*node_id));
-            if let Some(child_node) = child_node {
+            )
+            .map_err(|parent_node| TreeNodeParentChildPathConflict {
+                parent_node,
+                child_path_segment: T::path_segment_to_owned(path_segment),
+            })?;
+            if let Some(child_node_id) = next_parent_node.node.find_child(path_segment) {
+                let child_node = self.get_node(child_node_id);
                 log::debug!("Found child node {child_node:?} for path segment {path_segment:?}");
                 next_parent_node = Arc::clone(child_node);
             } else {
                 // Add new, empty inner node
-                let child_node_id = self.new_node_id();
-                debug_assert_ne!(child_node_id, next_parent_node.id);
-                let child_node = TreeNode {
-                    id: child_node_id,
-                    parent: Some(HalfEdgeOwned {
-                        path_segment: T::path_segment_to_owned(path_segment),
-                        node_id: next_parent_node.id,
-                    }),
-                    node: Node::Inner(InnerNode::new(new_inner_value())),
+                let parent = HalfEdgeOwned {
+                    path_segment: T::path_segment_to_owned(path_segment),
+                    node_id: next_parent_node.id,
                 };
-                log::debug!(
-                    "Inserting new child node {child_node:?} for path segment {path_segment:?}"
-                );
-                let child_node = Arc::new(child_node);
-                let new_next_parent_node = Arc::clone(&child_node);
-                self.nodes.insert_mut(child_node.id, child_node);
-                let mut inner_node = inner_node.clone();
-                inner_node
-                    .children
-                    .insert_mut(T::path_segment_to_owned(path_segment), child_node_id);
-                // Replace the parent node with the modified one.
-                update_parent_node(
-                    &mut self.nodes,
-                    TreeNode {
-                        id: next_parent_node.id,
-                        parent: next_parent_node.parent.clone(),
-                        node: inner_node.into(),
-                    },
-                );
-                next_parent_node = new_next_parent_node;
+                // Release the parent node to avoid cloning it when adding the child.
+                drop(next_parent_node);
+                let child_node_id = self.new_node_id();
+                let child_node = Node::Inner(InnerNode::new(new_inner_value()));
+                (next_parent_node, _) = self.insert_child_node(child_node_id, parent, child_node);
             }
             debug_assert_eq!(
                 path_segment,
@@ -480,25 +444,15 @@ impl<T: PathTreeTypes> PathTree<T> {
                     .borrow()
             );
         }
-        let next_parent_node = match try_replace_leaf_with_inner_node(
+        let parent_node = try_replace_leaf_with_inner_node(
             &mut self.nodes,
             next_parent_node,
             &mut try_clone_leaf_into_inner_value,
-        ) {
-            Ok(next_parent_node) => next_parent_node,
-            Err(parent_node) => {
-                return Err(TreeNodeParentChildPathConflict {
-                    parent_node,
-                    child_path_segment: child_path_segment
-                        .map(T::path_segment_to_owned)
-                        .expect("child path segment should exist"),
-                });
-            }
-        };
-        let parent_node = match next_parent_node.node {
-            Node::Inner(_) => Some(next_parent_node),
-            Node::Leaf(_) => None,
-        };
+        )
+        .map_err(|parent_node| TreeNodeParentChildPathConflict {
+            parent_node,
+            child_path_segment: T::path_segment_to_owned(child_path_segment),
+        })?;
         Ok(TreeNodeParentChildContext {
             parent_node,
             child_path_segment,
@@ -528,34 +482,30 @@ impl<T: PathTreeTypes> PathTree<T> {
     where
         P: RootPath<T::PathSegment> + ?Sized,
     {
-        let TreeNodeParentChildContext {
-            parent_node,
-            child_path_segment,
-        } = match self.create_missing_ancestor_nodes(
+        if path.is_root() {
+            let old_root_node = Arc::clone(self.root_node());
+            let node = self.update_node_value(&old_root_node, new_value)?;
+            return Ok(NodeInsertedOrUpdated { node, parent: None });
+        }
+        match self.create_missing_ancestor_nodes(
             path,
             new_inner_value,
             try_clone_leaf_into_inner_value,
         ) {
-            Ok(context) => context,
-            Err(conflict) => {
-                return Err(InsertOrUpdateNodeValueError::PathConflict {
-                    conflict,
-                    value: new_value,
-                });
-            }
-        };
-        let Some(parent_node) = parent_node else {
-            // Update the root node.
-            let old_root_node = Arc::clone(self.root_node());
-            let new_root_node = self.update_node_value(&old_root_node, new_value)?;
-            return Ok(NodeInsertedOrUpdated {
-                node: new_root_node,
-                parent: None,
-            });
-        };
-        debug_assert!(matches!(parent_node.node, Node::Inner(_)));
-        let child_path_segment = child_path_segment.expect("should never be empty");
-        self.insert_or_update_child_node_value(&parent_node, child_path_segment, None, new_value)
+            Ok(TreeNodeParentChildContext {
+                parent_node,
+                child_path_segment,
+            }) => self.insert_or_update_child_node_value(
+                &parent_node,
+                child_path_segment,
+                None,
+                new_value,
+            ),
+            Err(conflict) => Err(InsertOrUpdateNodeValueError::PathConflict {
+                conflict,
+                value: new_value,
+            }),
+        }
     }
 
     /// Insert or update a child node in the tree.
@@ -577,7 +527,6 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// In case of an error, the new value is returned back to the caller.
     #[allow(clippy::missing_panics_doc)] // Never panics
-    #[allow(clippy::too_many_lines)] // TODO
     pub fn insert_or_update_child_node_value(
         &mut self,
         parent_node: &Arc<TreeNode<T>>,
@@ -588,7 +537,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         let Some(parent_node) = &self.lookup_current_node(parent_node).map(Arc::clone) else {
             return Err(InsertOrUpdateNodeValueError::NodeNotFound { value: new_value });
         };
-        let Node::Inner(inner_node) = &parent_node.node else {
+        if matches!(parent_node.node, Node::Leaf(_)) {
             return Err(InsertOrUpdateNodeValueError::PathConflict {
                 conflict: TreeNodeParentChildPathConflict {
                     parent_node: Arc::clone(parent_node),
@@ -596,125 +545,107 @@ impl<T: PathTreeTypes> PathTree<T> {
                 },
                 value: new_value,
             });
-        };
+        }
         let old_child_path_segment = old_child_path_segment.unwrap_or(child_path_segment);
-        let (child_node, inner_node_and_removed_subtree) = if let Some(child_node) = inner_node
-            .children
-            .get(old_child_path_segment)
-            .map(|node_id| self.get_node(*node_id))
+        let old_child_node = parent_node
+            .node
+            .find_child(old_child_path_segment)
+            .map(|node_id| Arc::clone(self.get_node(node_id)));
+        let (child_node_id, child_node, removed_subtree) = if let Some(old_child_node) =
+            old_child_node
         {
-            let child_node_id = child_node.id;
+            let child_node_id = old_child_node.id;
             log::debug!("Updating value of existing child node {child_node_id}");
-            let old_child_node = Arc::clone(child_node);
             if old_child_path_segment == child_path_segment {
-                // No renaming.
-                let new_child_node = self.update_node_value(&old_child_node, new_value)?;
-                (new_child_node, None)
-            } else {
-                let new_parent = HalfEdgeOwned {
-                    path_segment: T::path_segment_to_owned(child_path_segment),
-                    node_id: parent_node.id,
-                };
-                let updated_child_node =
-                    old_child_node.try_clone_with_parent_and_value(Some(new_parent), new_value)?;
-                let (mut inner_node, removed_subtree) =
-                    self.remove_child_subtree(inner_node, child_path_segment);
-                // Move the updated node to the new, empty location.
-                log::debug!(
-                    "Moving child node {child_node_id} from {old_child_path_segment:?} to {child_path_segment:?}"
-                );
-                inner_node.children.remove_mut(old_child_path_segment);
-                debug_assert!(self.nodes.contains_key(&child_node_id));
-                let child_node_id = updated_child_node.id;
-                let new_child_node = Arc::new(updated_child_node);
-                self.nodes
-                    .insert_mut(child_node_id, Arc::clone(&new_child_node));
-                debug_assert!(!inner_node.children.contains_key(child_path_segment));
-                inner_node
-                    .children
-                    .insert_mut(T::path_segment_to_owned(child_path_segment), child_node_id);
-                (new_child_node, Some((inner_node, removed_subtree)))
+                // No renaming, i.e. the parent node remains unchanged.
+                let node = self.update_node_value(&old_child_node, new_value)?;
+                return Ok(NodeInsertedOrUpdated { node, parent: None });
             }
+            // Must not modify the tree on error.
+            let child_node = try_clone_node_with_value(&old_child_node.node, new_value)?;
+            let removed_subtree = self.remove_child_subtree(parent_node, child_path_segment);
+            // Move the updated node to the new, empty location.
+            log::debug!(
+                "Moving child node {child_node_id} from {old_child_path_segment:?} to {child_path_segment:?}"
+            );
+            update_children(&mut self.nodes, parent_node.id, |children| {
+                children.remove_mut(old_child_path_segment);
+            });
+            (child_node_id, child_node, removed_subtree)
         } else {
             // The child path segment might be occupied by a node/subtree if the node
             // with the old child path segment does not exist.
-            let (mut inner_node, removed_subtree) =
-                self.remove_child_subtree(inner_node, child_path_segment);
+            let removed_subtree = self.remove_child_subtree(parent_node, child_path_segment);
             let child_node_id = self.new_node_id();
-            log::debug!("Adding new child node {child_node_id}");
             debug_assert!(!self.nodes.contains_key(&child_node_id));
-            let new_child_node = TreeNode {
-                id: child_node_id,
-                parent: Some(HalfEdgeOwned {
-                    path_segment: T::path_segment_to_owned(child_path_segment),
-                    node_id: parent_node.id,
-                }),
-                node: Node::from_value_without_children(new_value),
-            };
-            let child_node_id = new_child_node.id;
-            let new_child_node = Arc::new(new_child_node);
-            self.nodes
-                .insert_mut(child_node_id, Arc::clone(&new_child_node));
-            log::debug!(
-                "Inserted new child node {new_child_node:?}",
-                new_child_node = *new_child_node,
-            );
-            debug_assert!(!inner_node.children.contains_key(child_path_segment));
-            inner_node
-                .children
-                .insert_mut(T::path_segment_to_owned(child_path_segment), child_node_id);
-            (new_child_node, Some((inner_node, removed_subtree)))
+            let child_node = Node::from_value_without_children(new_value);
+            (child_node_id, child_node, removed_subtree)
         };
-        let parent = inner_node_and_removed_subtree.map(|(inner_node, removed_subtree)| {
-            let new_parent_node = update_parent_node(
-                &mut self.nodes,
-                TreeNode {
-                    id: parent_node.id,
-                    parent: parent_node.parent.clone(),
-                    node: Node::Inner(inner_node),
-                },
-            );
-            ParentNodeUpdated {
+        let (node, new_parent_node) = self.insert_child_node(
+            child_node_id,
+            HalfEdgeOwned {
+                path_segment: T::path_segment_to_owned(child_path_segment),
+                node_id: parent_node.id,
+            },
+            child_node,
+        );
+        Ok(NodeInsertedOrUpdated {
+            node,
+            parent: Some(ParentNodeUpdated {
                 node: new_parent_node,
                 removed_subtree,
-            }
-        });
-        Ok(NodeInsertedOrUpdated {
-            node: child_node,
-            parent,
+            }),
         })
     }
 
-    /// Vacate a child path segment of an inner node.
+    /// Insert or replace a node and add it as a child to its parent node.
     ///
-    /// Returns the inner node without the child and the removed subtree,
-    /// if the child path segment was occupied.
+    /// The parent node must exist, it must be an inner node, and the path segment
+    /// must be vacant.
+    ///
+    /// Returns the inserted child node and the updated parent node.
+    fn insert_child_node(
+        &mut self,
+        id: T::NodeId,
+        parent: HalfEdgeOwned<T>,
+        node: Node<T>,
+    ) -> (Arc<TreeNode<T>>, Arc<TreeNode<T>>) {
+        let HalfEdgeOwned {
+            path_segment,
+            node_id: parent_node_id,
+        } = parent.clone();
+        debug_assert_ne!(id, parent_node_id);
+        let child_node = Arc::new(TreeNode {
+            id,
+            parent: Some(parent),
+            node,
+        });
+        log::debug!("Inserting child node {child_node:?}");
+        self.nodes.insert_mut(id, Arc::clone(&child_node));
+        let parent_node = update_children(&mut self.nodes, parent_node_id, |children| {
+            debug_assert!(!children.contains_key(path_segment.borrow()));
+            children.insert_mut(path_segment, id);
+        });
+        (child_node, parent_node)
+    }
+
+    /// Vacate a child path segment of a parent node.
+    ///
+    /// Returns the removed subtree, if the child path segment was occupied.
     fn remove_child_subtree(
         &mut self,
-        inner_node: &InnerNode<T>,
+        parent_node: &TreeNode<T>,
         child_path_segment: &T::PathSegment,
-    ) -> (InnerNode<T>, Option<Self>) {
-        let mut inner_node = inner_node.clone();
-        let removed_subtree = inner_node
-            .find_child(child_path_segment)
-            .and_then(|child_node_id| {
-                log::debug!(
-                    "Removing child node {child_node_id} with subtree from {child_path_segment:?}"
-                );
-                self.remove_subtree_by_id(child_node_id)
-            })
-            .map(
-                |SubtreeRemoved {
-                     parent_node: _,
-                     child_path_segment: removed_child_path_segment,
-                     removed_subtree,
-                 }| {
-                    debug_assert_eq!(removed_child_path_segment.borrow(), child_path_segment);
-                    removed_subtree
-                },
-            );
-        inner_node.children.remove_mut(child_path_segment);
-        (inner_node, removed_subtree)
+    ) -> Option<Self> {
+        let child_node_id = parent_node.node.find_child(child_path_segment)?;
+        log::debug!("Removing child node {child_node_id} with subtree from {child_path_segment:?}");
+        let SubtreeRemoved {
+            parent_node: _,
+            child_path_segment: removed_child_path_segment,
+            removed_subtree,
+        } = self.remove_subtree_by_id(child_node_id)?;
+        debug_assert_eq!(removed_child_path_segment.borrow(), child_path_segment);
+        Some(removed_subtree)
     }
 
     /// Update a node value in the tree.
@@ -738,7 +669,11 @@ impl<T: PathTreeTypes> PathTree<T> {
             return Err(UpdateNodeValueError::NodeNotFound { value: new_value });
         };
         let node = Arc::clone(node);
-        let new_node = Arc::new(node.try_clone_with_value(new_value)?);
+        let new_node = Arc::new(TreeNode {
+            id: node.id,
+            parent: node.parent.clone(),
+            node: try_clone_node_with_value(&node.node, new_value)?,
+        });
         self.nodes.insert_mut(node.id, Arc::clone(&new_node));
         log::debug!("Updated node value: {node:?} -> {new_node:?}");
         Ok(new_node)
@@ -759,61 +694,40 @@ impl<T: PathTreeTypes> PathTree<T> {
             return None;
         }
         let nodes_count_before = self.nodes_count();
-        let node = self.nodes.get(&node_id).map(Arc::clone)?;
+        let node = Arc::clone(self.lookup_node(node_id)?);
         let removed = self.nodes.remove_mut(&node_id);
         debug_assert!(removed);
-        // The descendants of the removed node could still be collected,
-        // even though the tree is already incomplete.
-        let descendant_node_ids = node
+        // Split off the nodes of the subtree from the remaining nodes. The descendants
+        // of the removed node could still be collected, even though the tree is already
+        // incomplete.
+        let mut subtree_nodes: HashMap<_, _> = node
             .node
             .descendants(self)
             .map(
                 |HalfEdge {
                      path_segment: _,
                      node_id,
-                 }| node_id,
+                 }| (node_id, Arc::clone(self.get_node(node_id))),
             )
-            .collect::<Vec<_>>();
-        // Split off the nodes of the subtree from the remaining nodes.
-        let mut subtree_nodes: HashMap<_, _> = descendant_node_ids
-            .into_iter()
-            .filter_map(|node_id| {
-                let node = self.nodes.get(&node_id).map(Arc::clone)?;
-                let removed = self.nodes.remove_mut(&node_id);
-                debug_assert!(removed);
-                Some((node_id, node))
-            })
             .collect();
+        for node_id in subtree_nodes.keys() {
+            let removed = self.nodes.remove_mut(node_id);
+            debug_assert!(removed);
+        }
+        let TreeNode { id, parent, node } = Arc::unwrap_or_clone(node);
+        let HalfEdgeOwned {
+            path_segment: child_path_segment,
+            node_id: parent_node_id,
+        } = parent.expect("has parent");
         // Disconnect the subtree from the parent node. The old parent node
         // still references the root node of the removed subtree as a child.
-        let new_parent_node = {
-            debug_assert!(node.parent.is_some());
-            let HalfEdgeOwned {
-                path_segment: parent_path_segment,
-                node_id: parent_node_id,
-            } = node.parent.as_ref().expect("has parent");
-            let parent_node = self.nodes.get(parent_node_id).expect("has a parent");
-            debug_assert!(matches!(parent_node.node, Node::Inner(_)));
-            let Node::Inner(inner_node) = &parent_node.node else {
-                unreachable!();
-            };
-            let mut inner_node = inner_node.clone();
-            inner_node.children.remove_mut(parent_path_segment.borrow());
-            TreeNode {
-                id: parent_node.id,
-                parent: parent_node.parent.clone(),
-                node: Node::Inner(inner_node),
-            }
-        };
-        let new_parent_node = update_parent_node(&mut self.nodes, new_parent_node);
+        let new_parent_node = update_children(&mut self.nodes, parent_node_id, |children| {
+            children.remove_mut(child_path_segment.borrow());
+        });
         // The tree is now back in a consistent state and we can use the public API again.
         let nodes_count_after = self.nodes_count();
         debug_assert!(nodes_count_before >= nodes_count_after);
         let removed_nodes_count = nodes_count_before.get() - nodes_count_after.get();
-        let TreeNode { id, parent, node } = Arc::unwrap_or_clone(node);
-        let parent = parent.expect("has a parent");
-        debug_assert_eq!(parent.node_id, new_parent_node.id);
-        let child_path_segment = parent.path_segment;
         let subtree_root_node = Arc::new(TreeNode {
             id,
             parent: None,
@@ -884,96 +798,81 @@ impl<T: PathTreeTypes> PathTree<T> {
                 value: subtree.root_node().node.clone().into_value(),
             });
         }
-        // Initialized with the old node id, which will be replaced with the new node id
-        // after the root node of the subtree has been inserted/replaced.
-        let mut subtree_root_node_id = subtree.root_node_id();
-        let mut subtree_root_parent_updated = None;
-        {
-            let subtree_node_ids = std::iter::once(subtree.root_node_id())
-                .chain(subtree.root_node().node.descendants(&subtree).map(
-                    |HalfEdge {
-                         path_segment: _,
-                         node_id,
-                     }| node_id,
-                ))
-                .collect::<Vec<_>>();
-            let mut old_to_new_node_id =
-                std::collections::HashMap::<T::NodeId, T::NodeId>::with_capacity(
-                    subtree_node_ids.len(),
-                );
-            for old_node_id in subtree_node_ids {
-                let old_node = subtree
-                    .nodes
-                    .get(&old_node_id)
-                    .map(Arc::clone)
-                    .expect("node exists");
-                let removed = subtree.nodes.remove_mut(&old_node_id);
-                debug_assert!(removed);
-                // Ideally, the nodes in the subtree are not referenced in the outer
-                // context to avoid cloning them. For most use cases this assumption
-                // should be valid.
-                let TreeNode {
-                    id: _,
-                    parent,
-                    node,
-                } = Arc::unwrap_or_clone(old_node);
-                // TODO: This could be optimized when not reusing insert_or_update_child_node_value()
-                // and instead inserting or replacing the node directly.
-                let (parent_node, child_path_segment, old_child_path_segment) =
-                    if let Some(parent) = parent {
-                        debug_assert!(old_to_new_node_id.contains_key(&parent.node_id));
-                        let parent_node_id = old_to_new_node_id
-                            .get(&parent.node_id)
-                            .copied()
-                            .expect("parent node has already been inserted");
-                        let parent_node = self
-                            .nodes
-                            .get(&parent_node_id)
-                            .expect("parent node has already been inserted");
-                        (parent_node, parent.path_segment, None)
-                    } else {
-                        // Root node.
-                        debug_assert_eq!(old_node_id, subtree.root_node_id());
-                        (
-                            parent_node,
-                            T::path_segment_to_owned(child_path_segment),
-                            old_child_path_segment,
-                        )
-                    };
-                let NodeInsertedOrUpdated {
-                    node: child_node,
-                    parent,
-                } = self
-                    .insert_or_update_child_node_value(
-                        &Arc::clone(parent_node),
-                        child_path_segment.borrow(),
-                        old_child_path_segment,
-                        node.into_value(),
-                    )
-                    .inspect_err(|_| {
-                        // Insertion could only fail for the first node,
-                        // which is the root node of the subtree. This ensures
-                        // that `self` remains unchanged on error.
-                        debug_assert_eq!(old_node_id, subtree.root_node_id());
-                    })?;
-                let child_node_id = child_node.id;
-                if old_node_id == subtree.root_node_id() {
-                    // Subtree root node inserted/updated.
-                    subtree_root_node_id = child_node_id;
-                    subtree_root_parent_updated = parent;
-                }
-                debug_assert!(!old_to_new_node_id.contains_key(&old_node_id));
-                old_to_new_node_id.insert(old_node_id, child_node_id);
-            }
+        let subtree_root_node_id = subtree.root_node_id();
+        let descendant_node_ids = subtree
+            .root_node()
+            .node
+            .descendants(&subtree)
+            .map(
+                |HalfEdge {
+                     path_segment: _,
+                     node_id,
+                 }| node_id,
+            )
+            .collect::<Vec<_>>();
+        // Ideally, the nodes in the subtree are not referenced in the outer
+        // context to avoid cloning them. For most use cases this assumption
+        // should be valid.
+        let mut take_subtree_node = |node_id| {
+            let node = Arc::clone(subtree.get_node(node_id));
+            let removed = subtree.nodes.remove_mut(&node_id);
+            debug_assert!(removed);
+            Arc::unwrap_or_clone(node)
+        };
+        // Insertion could only fail for the root node of the subtree. This ensures
+        // that `self` remains unchanged on error.
+        let NodeInsertedOrUpdated {
+            node: child_node,
+            parent: parent_updated,
+        } = self.insert_or_update_child_node_value(
+            parent_node,
+            child_path_segment,
+            old_child_path_segment,
+            take_subtree_node(subtree_root_node_id).node.into_value(),
+        )?;
+        let mut old_to_new_node_id =
+            std::collections::HashMap::<T::NodeId, T::NodeId>::with_capacity(
+                1 + descendant_node_ids.len(),
+            );
+        let child_node_id = child_node.id;
+        // Release the child node to avoid cloning it when adding its children.
+        drop(child_node);
+        old_to_new_node_id.insert(subtree_root_node_id, child_node_id);
+        for old_node_id in descendant_node_ids {
+            let TreeNode {
+                id: _,
+                parent,
+                node,
+            } = take_subtree_node(old_node_id);
+            let HalfEdgeOwned {
+                path_segment,
+                node_id: old_parent_node_id,
+            } = parent.expect("has parent");
+            let new_parent_node_id = old_to_new_node_id
+                .get(&old_parent_node_id)
+                .copied()
+                .expect("parent node has already been inserted");
+            let new_node_id = self.new_node_id();
+            // The children are added one by one when visiting the descendants.
+            self.insert_child_node(
+                new_node_id,
+                HalfEdgeOwned {
+                    path_segment,
+                    node_id: new_parent_node_id,
+                },
+                Node::from_value_without_children(node.into_value()),
+            );
+            let replaced = old_to_new_node_id.insert(old_node_id, new_node_id);
+            debug_assert!(replaced.is_none());
         }
         // The parent node remains unchanged if an existing child node has been replaced
         // in place, i.e. without renaming it.
-        let parent = subtree_root_parent_updated.unwrap_or_else(|| ParentNodeUpdated {
-            node: Arc::clone(self.get_node(parent_node.id)),
+        let parent = parent_updated.unwrap_or_else(|| ParentNodeUpdated {
+            node: Arc::clone(parent_node),
             removed_subtree: None,
         });
         Ok(SubtreeInsertedOrReplaced {
-            child_node_id: subtree_root_node_id,
+            child_node_id,
             parent,
         })
     }
@@ -1101,73 +1000,32 @@ pub struct TreeNode<T: PathTreeTypes> {
     pub node: Node<T>,
 }
 
-impl<T: PathTreeTypes> TreeNode<T> {
-    fn try_clone_with_value(
-        &self,
-        new_value: NodeValue<T>,
-    ) -> Result<Self, UpdateNodeValueError<T>> {
-        self.try_clone_with_parent_and_value(None, new_value)
-    }
-
-    /// Clones the node with a new parent and value.
-    ///
-    /// Leaf values could be replaced by both leaf and inner values.
-    /// An inner value could only be replaced by a leaf value, if the
-    /// node does not have any children.
-    ///
-    /// Fails if the type of the new value is incompatible with the
-    /// current value type of the node, depending on its children.
-    fn try_clone_with_parent_and_value(
-        &self,
-        new_parent: Option<HalfEdgeOwned<T>>,
-        new_value: NodeValue<T>,
-    ) -> Result<Self, UpdateNodeValueError<T>> {
-        let new_node = match &self.node {
-            Node::Inner(InnerNode { children, .. }) => {
-                match new_value {
-                    NodeValue::Inner(new_value) => {
-                        // Remains an inner node with the current children and the new value.
-                        Self {
-                            id: self.id,
-                            parent: new_parent.or_else(|| self.parent.clone()),
-                            node: Node::Inner(InnerNode {
-                                children: children.clone(),
-                                value: new_value,
-                            }),
-                        }
-                    }
-                    new_value @ NodeValue::Leaf(_) => {
-                        if !children.is_empty() {
-                            return Err(UpdateNodeValueError::ValueTypeMismatch {
-                                value: new_value,
-                            });
-                        }
-                        Self {
-                            id: self.id,
-                            parent: new_parent.or_else(|| self.parent.clone()),
-                            node: Node::from_value_without_children(new_value),
-                        }
-                    }
-                }
-            }
-            Node::Leaf(_) => {
-                // Leaf node values could be replaced by both leaf and inner node values.
-                Self {
-                    id: self.id,
-                    parent: new_parent.or_else(|| self.parent.clone()),
-                    node: Node::from_value_without_children(new_value),
-                }
-            }
-        };
-        debug_assert_eq!(self.id, new_node.id);
-        debug_assert_eq!(self.node.children_count(), new_node.node.children_count());
-        debug_assert!(
-            self.node
-                .children()
-                .zip(new_node.node.children())
-                .all(|(old, new)| old == new)
-        );
-        Ok(new_node)
+/// Clones the node with a new value.
+///
+/// Leaf values could be replaced by both leaf and inner values.
+/// An inner value could only be replaced by a leaf value, if the
+/// node does not have any children.
+///
+/// Fails if the type of the new value is incompatible with the
+/// current value type of the node, depending on its children.
+fn try_clone_node_with_value<T: PathTreeTypes>(
+    node: &Node<T>,
+    new_value: NodeValue<T>,
+) -> Result<Node<T>, UpdateNodeValueError<T>> {
+    match (node, new_value) {
+        // Remains an inner node with the current children and the new value.
+        (Node::Inner(InnerNode { children, value: _ }), NodeValue::Inner(value)) => {
+            Ok(Node::Inner(InnerNode {
+                children: children.clone(),
+                value,
+            }))
+        }
+        (Node::Inner(inner_node), value @ NodeValue::Leaf(_))
+            if inner_node.children_count() > 0 =>
+        {
+            Err(UpdateNodeValueError::ValueTypeMismatch { value })
+        }
+        (Node::Inner(_) | Node::Leaf(_), value) => Ok(Node::from_value_without_children(value)),
     }
 }
 
@@ -1244,18 +1102,22 @@ impl<'a, T: PathTreeTypes> Iterator for AncestorTreeNodeIter<'a, T> {
     }
 }
 
-fn update_parent_node<T: PathTreeTypes>(
+/// Update the children of an existing inner node.
+///
+/// Modifies the node in place if it is not shared. Otherwise the node is cloned,
+/// i.e. nodes that are referenced from elsewhere never change.
+///
+/// Returns the updated parent node.
+fn update_children<T: PathTreeTypes>(
     nodes: &mut HashMap<T::NodeId, Arc<TreeNode<T>>>,
-    parent_node: TreeNode<T>,
+    parent_node_id: T::NodeId,
+    update: impl FnOnce(&mut HashMap<T::PathSegmentOwned, T::NodeId>),
 ) -> Arc<TreeNode<T>> {
-    debug_assert!(matches!(parent_node.node, Node::Inner(_)));
-    let parent_node_id = parent_node.id;
-    let new_parent_node = Arc::new(parent_node);
-    debug_assert!(nodes.contains_key(&parent_node_id));
-    nodes.insert_mut(parent_node_id, Arc::clone(&new_parent_node));
-    log::debug!(
-        "Updated parent node {new_parent_node:?}",
-        new_parent_node = *new_parent_node,
-    );
-    new_parent_node
+    let parent_node = nodes.get_mut(&parent_node_id).expect("parent node exists");
+    let Node::Inner(InnerNode { children, value: _ }) = &mut Arc::make_mut(parent_node).node else {
+        unreachable!("parent node is an inner node");
+    };
+    update(children);
+    log::debug!("Updated parent node {parent_node:?}");
+    Arc::clone(parent_node)
 }
