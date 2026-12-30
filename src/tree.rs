@@ -48,6 +48,9 @@ where
     },
     #[display("value type mismatch")]
     ValueTypeMismatch { value: NodeValue<T> },
+    /// The given node does not exist in the tree (anymore).
+    #[display("node not found")]
+    NodeNotFound { value: NodeValue<T> },
 }
 
 #[derive(Debug, Display, Error)]
@@ -57,6 +60,9 @@ where
 {
     #[display("value type mismatch")]
     ValueTypeMismatch { value: NodeValue<T> },
+    /// The given node does not exist in the tree (anymore).
+    #[display("node not found")]
+    NodeNotFound { value: NodeValue<T> },
 }
 
 impl<T> From<UpdateNodeValueError<T>> for InsertOrUpdateNodeValueError<T>
@@ -64,8 +70,10 @@ where
     T: PathTreeTypes,
 {
     fn from(from: UpdateNodeValueError<T>) -> Self {
-        let UpdateNodeValueError::ValueTypeMismatch { value } = from;
-        Self::ValueTypeMismatch { value }
+        match from {
+            UpdateNodeValueError::ValueTypeMismatch { value } => Self::ValueTypeMismatch { value },
+            UpdateNodeValueError::NodeNotFound { value } => Self::NodeNotFound { value },
+        }
     }
 }
 
@@ -143,7 +151,9 @@ where
 {
     pub fn into_value(self) -> NodeValue<T> {
         match self {
-            Self::PathConflict { value, .. } | Self::ValueTypeMismatch { value } => value,
+            Self::PathConflict { value, .. }
+            | Self::ValueTypeMismatch { value }
+            | Self::NodeNotFound { value } => value,
         }
     }
 }
@@ -564,7 +574,10 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Insert or update a child node in the tree.
     ///
-    /// The parent node must exist and it must be an inner node.
+    /// The parent node must exist and it must be an inner node. It is identified
+    /// by its id, i.e. the given node might be outdated. Fails with
+    /// [`InsertOrUpdateNodeValueError::NodeNotFound`] if the tree does not contain
+    /// a node with this id.
     ///
     /// By providing `old_child_path_segment` an existing node could
     /// be renamed and updated. This will retain its `NodeId`. If no
@@ -586,8 +599,10 @@ impl<T: PathTreeTypes> PathTree<T> {
         old_child_path_segment: Option<&T::PathSegment>,
         new_value: NodeValue<T>,
     ) -> Result<NodeInsertedOrUpdated<T>, InsertOrUpdateNodeValueError<T>> {
-        debug_assert!(self.contains_node(parent_node));
-        debug_assert!(matches!(parent_node.node, Node::Inner(_)));
+        // The given node might be outdated.
+        let Some(parent_node) = &self.lookup_node(parent_node.id).map(Arc::clone) else {
+            return Err(InsertOrUpdateNodeValueError::NodeNotFound { value: new_value });
+        };
         let Node::Inner(inner_node) = &parent_node.node else {
             return Err(InsertOrUpdateNodeValueError::PathConflict {
                 conflict: TreeNodeParentChildPathConflict {
@@ -725,15 +740,20 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// In case of an error, the new value is returned back to the caller.
     ///
-    /// Undefined behavior if the given node does not belong to the tree.
-    /// This precondition is only checked by debug assertions.
+    /// The node is identified by its id, i.e. the given node might be outdated.
+    /// Fails with [`UpdateNodeValueError::NodeNotFound`] if the tree does not
+    /// contain a node with this id.
     #[allow(clippy::missing_panics_doc)] // Never panics
     pub fn update_node_value(
         &mut self,
         node: &Arc<TreeNode<T>>,
         new_value: NodeValue<T>,
     ) -> Result<Arc<TreeNode<T>>, UpdateNodeValueError<T>> {
-        debug_assert!(self.contains_node(node));
+        // The given node might be outdated.
+        let Some(node) = self.lookup_node(node.id) else {
+            return Err(UpdateNodeValueError::NodeNotFound { value: new_value });
+        };
+        let node = Arc::clone(node);
         let new_node = Arc::new(node.try_clone_with_value(new_value)?);
         self.nodes.insert_mut(node.id, Arc::clone(&new_node));
         log::debug!("Updated node value: {node:?} -> {new_node:?}");
@@ -832,6 +852,11 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Insert a subtree.
     ///
+    /// The parent node must exist and it must be an inner node. It is identified
+    /// by its id, i.e. the given node might be outdated. Fails with
+    /// [`InsertOrUpdateNodeValueError::NodeNotFound`] if the tree does not contain
+    /// a node with this id.
+    ///
     /// The root node of the subtree will replace an existing node.
     /// The existing node must not have any children, otherwise the
     /// insertion will fail with [`InsertOrUpdateNodeValueError::PathConflict`]
@@ -856,7 +881,12 @@ impl<T: PathTreeTypes> PathTree<T> {
         old_child_path_segment: Option<&T::PathSegment>,
         mut subtree: Self,
     ) -> Result<SubtreeInsertedOrReplaced<T>, InsertOrUpdateNodeValueError<T>> {
-        debug_assert!(self.contains_node(parent_node));
+        // The given node might be outdated.
+        let Some(parent_node) = &self.lookup_node(parent_node.id).map(Arc::clone) else {
+            return Err(InsertOrUpdateNodeValueError::NodeNotFound {
+                value: subtree.root_node().node.clone().into_value(),
+            });
+        };
         let replaced_child_path_segment = old_child_path_segment.unwrap_or(child_path_segment);
         let replaced_node_has_children = parent_node
             .node
@@ -869,7 +899,7 @@ impl<T: PathTreeTypes> PathTree<T> {
                     parent_node: Arc::clone(parent_node),
                     child_path_segment: T::path_segment_to_owned(replaced_child_path_segment),
                 },
-                value: subtree.root_node().node.to_value(),
+                value: subtree.root_node().node.clone().into_value(),
             });
         }
         // Initialized with the old node id, which will be replaced with the new node id
@@ -928,10 +958,6 @@ impl<T: PathTreeTypes> PathTree<T> {
                             old_child_path_segment,
                         )
                     };
-                let node_value = match node {
-                    Node::Inner(inner) => NodeValue::Inner(inner.value),
-                    Node::Leaf(leaf) => NodeValue::Leaf(leaf.value),
-                };
                 let NodeInsertedOrUpdated {
                     node: child_node,
                     parent,
@@ -940,7 +966,7 @@ impl<T: PathTreeTypes> PathTree<T> {
                         &Arc::clone(parent_node),
                         child_path_segment.borrow(),
                         old_child_path_segment,
-                        node_value,
+                        node.into_value(),
                     )
                     .inspect_err(|_| {
                         // Insertion could only fail for the first node,

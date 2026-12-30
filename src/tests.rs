@@ -5,7 +5,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use crate::{
     InsertOrUpdateNodeValueError, MatchNodePath, NodeInsertedOrUpdated, NodePathMatched, RootPath,
-    SegmentedPath, SubtreeRemoved,
+    SegmentedPath, SubtreeRemoved, UpdateNodeValueError,
 };
 
 /// A lazy path implementation for testing.
@@ -1499,5 +1499,93 @@ fn replace_inner_node_without_children_by_subtree() {
 
     assert!(find_node(&path_tree, "/foo/x/y").is_some());
     assert_eq!(4, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+}
+
+#[test]
+fn modify_tree_with_outdated_nodes() {
+    let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-1));
+    let outdated_root_node = Arc::clone(path_tree.root_node());
+
+    path_tree
+        .insert_or_update_child_node_value(&outdated_root_node, "a", None, NodeValue::Leaf(1))
+        .unwrap();
+    assert!(!path_tree.contains_node(&outdated_root_node));
+    path_tree
+        .insert_or_update_child_node_value(&outdated_root_node, "b", None, NodeValue::Leaf(2))
+        .unwrap();
+    path_tree
+        .insert_or_replace_subtree(
+            &outdated_root_node,
+            "c",
+            None,
+            new_tree_with_leaf_nodes(&["/x"]),
+        )
+        .unwrap();
+    path_tree
+        .update_node_value(&outdated_root_node, NodeValue::Inner(-2))
+        .unwrap();
+
+    assert_eq!(Some(&-2), path_tree.root_node().node.inner_value());
+    for path in ["/a", "/b", "/c/x"] {
+        assert!(find_node(&path_tree, path).is_some());
+    }
+    assert_eq!(5, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+
+    // The children of the current node must be considered, not those of the outdated node.
+    assert!(matches!(
+        path_tree.update_node_value(&outdated_root_node, NodeValue::Leaf(3)),
+        Err(UpdateNodeValueError::ValueTypeMismatch {
+            value: NodeValue::Leaf(3)
+        })
+    ));
+    let outdated_child_node = Arc::clone(find_node(&path_tree, "/c").unwrap());
+    path_tree
+        .insert_or_update_child_node_value(&outdated_child_node, "y", None, NodeValue::Leaf(4))
+        .unwrap();
+    assert!(
+        path_tree
+            .insert_or_replace_subtree(
+                &outdated_root_node,
+                "c",
+                None,
+                new_tree_with_leaf_nodes(&["/z"]),
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn modify_tree_with_removed_node_fails() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar", "/baz"]);
+    let removed_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
+    path_tree.remove_subtree_by_id(removed_node.id).unwrap();
+
+    assert!(matches!(
+        path_tree.update_node_value(&removed_node, NodeValue::Inner(1)),
+        Err(UpdateNodeValueError::NodeNotFound {
+            value: NodeValue::Inner(1)
+        })
+    ));
+    assert!(matches!(
+        path_tree.insert_or_update_child_node_value(&removed_node, "a", None, NodeValue::Leaf(2)),
+        Err(InsertOrUpdateNodeValueError::NodeNotFound {
+            value: NodeValue::Leaf(2)
+        })
+    ));
+    assert!(matches!(
+        path_tree.insert_or_replace_subtree(
+            &removed_node,
+            "a",
+            None,
+            PathTree::new(Default::default(), NodeValue::Leaf(3)),
+        ),
+        Err(InsertOrUpdateNodeValueError::NodeNotFound {
+            value: NodeValue::Leaf(3)
+        })
+    ));
+
+    assert_eq!(2, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);
 }
