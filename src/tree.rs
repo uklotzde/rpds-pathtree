@@ -249,6 +249,14 @@ impl<T: PathTreeTypes> PathTree<T> {
         self.nodes.get(&id)
     }
 
+    /// Look up the current version of a node that might be outdated.
+    ///
+    /// The node is identified by its id. Returns `None` if the tree does not
+    /// contain a node with this id (anymore).
+    fn lookup_current_node(&self, node: &TreeNode<T>) -> Option<&Arc<TreeNode<T>>> {
+        self.lookup_node(node.id)
+    }
+
     /// Get an existing node by its id.
     ///
     /// Only used internally for node ids that must exist. If the node does not exist
@@ -284,7 +292,7 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     #[must_use]
     pub fn contains_node(&self, node: &Arc<TreeNode<T>>) -> bool {
-        self.lookup_node(node.id)
+        self.lookup_current_node(node)
             .is_some_and(|tree_node| Arc::ptr_eq(tree_node, node))
     }
 
@@ -328,8 +336,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     where
         P: SegmentedPath<T::PathSegment> + ?Sized,
     {
-        // The given node might be outdated.
-        let start_node = self.lookup_node(start_node.id)?;
+        let start_node = self.lookup_current_node(start_node)?;
         self.resolve_node_path_from(start_node, path, match_path)
     }
 
@@ -603,8 +610,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         old_child_path_segment: Option<&T::PathSegment>,
         new_value: NodeValue<T>,
     ) -> Result<NodeInsertedOrUpdated<T>, InsertOrUpdateNodeValueError<T>> {
-        // The given node might be outdated.
-        let Some(parent_node) = &self.lookup_node(parent_node.id).map(Arc::clone) else {
+        let Some(parent_node) = &self.lookup_current_node(parent_node).map(Arc::clone) else {
             return Err(InsertOrUpdateNodeValueError::NodeNotFound { value: new_value });
         };
         let Node::Inner(inner_node) = &parent_node.node else {
@@ -753,8 +759,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         node: &Arc<TreeNode<T>>,
         new_value: NodeValue<T>,
     ) -> Result<Arc<TreeNode<T>>, UpdateNodeValueError<T>> {
-        // The given node might be outdated.
-        let Some(node) = self.lookup_node(node.id) else {
+        let Some(node) = self.lookup_current_node(node) else {
             return Err(UpdateNodeValueError::NodeNotFound { value: new_value });
         };
         let node = Arc::clone(node);
@@ -884,8 +889,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         old_child_path_segment: Option<&T::PathSegment>,
         mut subtree: Self,
     ) -> Result<SubtreeInsertedOrReplaced<T>, InsertOrUpdateNodeValueError<T>> {
-        // The given node might be outdated.
-        let Some(parent_node) = &self.lookup_node(parent_node.id).map(Arc::clone) else {
+        let Some(parent_node) = &self.lookup_current_node(parent_node).map(Arc::clone) else {
             return Err(InsertOrUpdateNodeValueError::NodeNotFound {
                 value: subtree.root_node().node.clone().into_value(),
             });
@@ -1091,7 +1095,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         &'a self,
         node: &'a Arc<TreeNode<T>>,
     ) -> impl Iterator<Item = HalfEdge<'a, T>> {
-        self.lookup_node(node.id).map_or_else(
+        self.lookup_current_node(node).map_or_else(
             || DepthFirstDescendantsIter::empty(self),
             |node| node.node.descendants(self),
         )
@@ -1247,7 +1251,7 @@ impl<'a, T: PathTreeTypes> AncestorTreeNodeIter<'a, T> {
     pub fn new(tree: &'a PathTree<T>, node: &'a Arc<TreeNode<T>>) -> Self {
         Self {
             tree,
-            next_node: tree.lookup_node(node.id),
+            next_node: tree.lookup_current_node(node),
         }
     }
 }
