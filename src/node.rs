@@ -35,6 +35,14 @@ where
         node
     }
 
+    /// Clones the value without the children.
+    pub(crate) fn to_value(&self) -> NodeValue<T> {
+        match self {
+            Self::Inner(InnerNode { value, children: _ }) => NodeValue::Inner(value.clone()),
+            Self::Leaf(LeafNode { value }) => NodeValue::Leaf(value.clone()),
+        }
+    }
+
     pub const fn inner_value(&self) -> Option<&T::InnerValue> {
         match self {
             Self::Inner(InnerNode { value, .. }) => Some(value),

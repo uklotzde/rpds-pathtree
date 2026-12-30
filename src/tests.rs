@@ -4,7 +4,8 @@
 use std::{borrow::Cow, sync::Arc};
 
 use crate::{
-    MatchNodePath, NodeInsertedOrUpdated, NodePathMatched, RootPath, SegmentedPath, SubtreeRemoved,
+    InsertOrUpdateNodeValueError, MatchNodePath, NodeInsertedOrUpdated, NodePathMatched, RootPath,
+    SegmentedPath, SubtreeRemoved,
 };
 
 /// A lazy path implementation for testing.
@@ -1435,5 +1436,68 @@ fn insert_child_node_with_missing_old_child_replaces_occupying_subtree() {
     assert_all_nodes_reachable(&removed_subtree);
     assert!(path_tree.lookup_node(occupying_node_id).is_none());
     assert_eq!(3, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+}
+
+#[test]
+fn replace_inner_node_with_children_by_subtree_fails() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/x/y", "/bar"]);
+    let root_node = Arc::clone(path_tree.root_node());
+    let nodes_before = path_tree.nodes().map(Arc::clone).collect::<Vec<_>>();
+
+    for (child_path_segment, old_child_path_segment) in [
+        ("foo", None),
+        // Rename
+        ("baz", Some("foo")),
+        // Rename and replace another node
+        ("bar", Some("foo")),
+    ] {
+        // Subtrees with an inner root node, with and without conflicting children,
+        // and with a leaf root node.
+        for subtree in [
+            new_tree_with_leaf_nodes(&["/x"]),
+            new_tree_with_leaf_nodes(&["/z"]),
+            PathTree::new(Default::default(), NodeValue::Leaf(42)),
+        ] {
+            let err = path_tree
+                .insert_or_replace_subtree(
+                    &root_node,
+                    child_path_segment,
+                    old_child_path_segment,
+                    subtree,
+                )
+                .unwrap_err();
+
+            let InsertOrUpdateNodeValueError::PathConflict { conflict, value: _ } = err else {
+                panic!("unexpected error: {err:?}");
+            };
+            assert!(Arc::ptr_eq(&root_node, &conflict.parent_node));
+            assert_eq!("foo", conflict.child_path_segment);
+            // The tree remains unchanged.
+            assert_eq!(nodes_before.len(), path_tree.nodes_count().get());
+            assert!(
+                nodes_before
+                    .iter()
+                    .all(|node| path_tree.contains_node(node))
+            );
+        }
+    }
+}
+
+#[test]
+fn replace_inner_node_without_children_by_subtree() {
+    let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-1));
+    let root_node = Arc::clone(path_tree.root_node());
+    path_tree
+        .insert_or_update_child_node_value(&root_node, "foo", None, NodeValue::Inner(-2))
+        .unwrap();
+    let root_node = Arc::clone(path_tree.root_node());
+
+    path_tree
+        .insert_or_replace_subtree(&root_node, "foo", None, new_tree_with_leaf_nodes(&["/x/y"]))
+        .unwrap();
+
+    assert!(find_node(&path_tree, "/foo/x/y").is_some());
+    assert_eq!(4, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);
 }
