@@ -132,7 +132,8 @@ where
 
     /// New parent node.
     ///
-    /// Updated parent node that contains the subtree as child.
+    /// Parent node that contains the subtree as child. Remains unchanged if
+    /// an existing child node has been replaced without renaming it.
     pub parent: ParentNodeUpdated<T>,
 }
 
@@ -919,9 +920,15 @@ impl<T: PathTreeTypes> PathTree<T> {
                 old_to_new_node_id.insert(old_node_id, child_node_id);
             }
         }
+        // The parent node remains unchanged if an existing child node has been replaced
+        // in place, i.e. without renaming it.
+        let parent = subtree_root_parent_updated.unwrap_or_else(|| ParentNodeUpdated {
+            node: Arc::clone(self.get_node(parent_node.id)),
+            removed_subtree: None,
+        });
         Ok(SubtreeInsertedOrReplaced {
             child_node_id: subtree_root_node_id,
-            parent: subtree_root_parent_updated.expect("parent node has been updated"),
+            parent,
         })
     }
 

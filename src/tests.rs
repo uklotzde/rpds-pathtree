@@ -1316,3 +1316,100 @@ fn insert_or_update_child_node_value_inner() {
             .root_node_id()
     );
 }
+
+/// Creates a tree with the given leaf nodes and all their (inner) parent nodes.
+fn new_tree_with_leaf_nodes(leaf_paths: &[&'static str]) -> PathTree {
+    let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-1));
+    for (leaf_value, leaf_path) in leaf_paths.iter().enumerate() {
+        path_tree
+            .insert_or_update_node_value(
+                &SlashPath::new(Cow::Borrowed(leaf_path)),
+                NodeValue::Leaf(leaf_value),
+                &mut || -1,
+                |_| None,
+            )
+            .unwrap();
+    }
+    path_tree
+}
+
+fn find_node<'a>(
+    path_tree: &'a PathTree,
+    path: &'static str,
+) -> Option<&'a Arc<crate::TreeNode<PathTreeTypes>>> {
+    path_tree.find_node(&SlashPath::new(Cow::Borrowed(path)))
+}
+
+/// Verifies that all nodes are reachable from the root node.
+fn assert_all_nodes_reachable(path_tree: &PathTree) {
+    assert_eq!(
+        path_tree.nodes_count().get(),
+        1 + path_tree.descendant_nodes(path_tree.root_node()).count()
+    );
+}
+
+#[test]
+fn insert_subtree() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/bar"]);
+    let subtree = new_tree_with_leaf_nodes(&["/a/b", "/c"]);
+    let root_node = Arc::clone(path_tree.root_node());
+
+    let inserted = path_tree
+        .insert_or_replace_subtree(&root_node, "foo", None, subtree)
+        .unwrap();
+
+    assert_eq!(
+        inserted.child_node_id,
+        find_node(&path_tree, "/foo").unwrap().id
+    );
+    assert!(Arc::ptr_eq(&inserted.parent.node, path_tree.root_node()));
+    assert!(inserted.parent.removed_subtree.is_none());
+    assert!(find_node(&path_tree, "/foo/a/b").is_some());
+    assert!(find_node(&path_tree, "/foo/c").is_some());
+    assert_eq!(6, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+}
+
+#[test]
+fn replace_leaf_node_with_subtree() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo", "/bar"]);
+    let subtree = new_tree_with_leaf_nodes(&["/a/b", "/c"]);
+    let root_node = Arc::clone(path_tree.root_node());
+    let replaced_node_id = find_node(&path_tree, "/foo").unwrap().id;
+
+    let replaced = path_tree
+        .insert_or_replace_subtree(&root_node, "foo", None, subtree)
+        .unwrap();
+
+    // The replaced node retains its id and the parent node remains unchanged.
+    assert_eq!(replaced_node_id, replaced.child_node_id);
+    assert!(Arc::ptr_eq(&replaced.parent.node, path_tree.root_node()));
+    assert!(replaced.parent.removed_subtree.is_none());
+    assert_eq!(
+        Some(&-1),
+        find_node(&path_tree, "/foo").unwrap().node.inner_value()
+    );
+    assert!(find_node(&path_tree, "/foo/a/b").is_some());
+    assert!(find_node(&path_tree, "/foo/c").is_some());
+    assert_eq!(6, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+}
+
+#[test]
+fn replace_and_rename_leaf_node_with_subtree() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo", "/bar"]);
+    let subtree = new_tree_with_leaf_nodes(&["/a"]);
+    let root_node = Arc::clone(path_tree.root_node());
+    let replaced_node_id = find_node(&path_tree, "/foo").unwrap().id;
+
+    let replaced = path_tree
+        .insert_or_replace_subtree(&root_node, "baz", Some("foo"), subtree)
+        .unwrap();
+
+    assert_eq!(replaced_node_id, replaced.child_node_id);
+    assert!(replaced.parent.removed_subtree.is_none());
+    assert!(find_node(&path_tree, "/foo").is_none());
+    assert!(find_node(&path_tree, "/baz/a").is_some());
+    assert_eq!(4, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+}
