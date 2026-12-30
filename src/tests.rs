@@ -1640,3 +1640,42 @@ fn count_descendants_of_deep_tree() {
     );
     assert_eq!(1 + DEPTH, path_tree.nodes_count().get());
 }
+
+#[test]
+fn resolve_relative_node_path_from_outdated_node() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar", "/foo/baz"]);
+    let outdated_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
+    let renamed_node_id = find_node(&path_tree, "/foo/bar").unwrap().id;
+    let removed_node_id = find_node(&path_tree, "/foo/baz").unwrap().id;
+    path_tree
+        .insert_or_update_child_node_value(
+            &outdated_node,
+            "renamed",
+            Some("bar"),
+            NodeValue::Leaf(1),
+        )
+        .unwrap();
+    path_tree.remove_subtree_by_id(removed_node_id).unwrap();
+
+    let resolve = |path_tree: &PathTree, path: &'static str| {
+        path_tree
+            .resolve_relative_node_path(
+                &outdated_node,
+                &SlashPath::new(Cow::Borrowed(path)),
+                MatchNodePath::Full,
+            )
+            .map(|resolved| {
+                assert!(path_tree.contains_node(resolved.node));
+                resolved.node.id
+            })
+    };
+    assert_eq!(Some(outdated_node.id), resolve(&path_tree, ""));
+    assert_eq!(Some(renamed_node_id), resolve(&path_tree, "renamed"));
+    assert_eq!(None, resolve(&path_tree, "bar"));
+    assert_eq!(None, resolve(&path_tree, "baz"));
+
+    // Nothing could be resolved if the start node does not exist.
+    path_tree.remove_subtree_by_id(outdated_node.id).unwrap();
+    assert_eq!(None, resolve(&path_tree, ""));
+    assert_eq!(None, resolve(&path_tree, "renamed"));
+}

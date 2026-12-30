@@ -308,9 +308,14 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Find a node by its path relative to the given start node.
     ///
-    /// The segments of `path` are resolved starting at `start_node`,
-    /// which must be a node of this tree. An empty path resolves to
-    /// `start_node` itself.
+    /// The segments of `path` are resolved starting at `start_node`.
+    /// An empty path resolves to the start node itself.
+    ///
+    /// The start node is identified by its id, i.e. the given node might be
+    /// outdated. Returns `None` if the tree does not contain a node with this id.
+    ///
+    /// Also returns `None` if not even the first segment of a non-empty path
+    /// matches, independent of `match_path`.
     ///
     /// Returns the found node and the number of resolved path segments,
     /// counted from `start_node`.
@@ -325,7 +330,8 @@ impl<T: PathTreeTypes> PathTree<T> {
     where
         P: SegmentedPath<T::PathSegment> + ?Sized,
     {
-        debug_assert!(self.contains_node(start_node));
+        // The given node might be outdated.
+        let start_node = self.lookup_node(start_node.id)?;
         self.resolve_node_path_from(start_node, path, match_path)
     }
 
