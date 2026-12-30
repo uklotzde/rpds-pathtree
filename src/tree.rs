@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The rpds-pathtree authors
 // SPDX-License-Identifier: MPL-2.0
 
-use std::{borrow::Borrow, fmt, hash::Hash, marker::PhantomData, num::NonZeroUsize, sync::Arc};
+use std::{borrow::Borrow, fmt, hash::Hash, num::NonZeroUsize, sync::Arc};
 
 use derive_more::{Display, Error};
 
@@ -169,7 +169,6 @@ where
     root_node_id: T::NodeId,
     nodes: HashMap<T::NodeId, Arc<TreeNode<T>>>,
     new_node_id: T::NewNodeId,
-    _types: PhantomData<T>,
 }
 
 #[derive(Debug, Default)]
@@ -226,9 +225,8 @@ impl<T: PathTreeTypes> PathTree<T> {
         nodes.insert_mut(root_node_id, Arc::new(root_node));
         Self {
             root_node_id,
-            new_node_id,
             nodes,
-            _types: PhantomData,
+            new_node_id,
         }
     }
 
@@ -846,7 +844,6 @@ impl<T: PathTreeTypes> PathTree<T> {
             root_node_id: node_id,
             nodes: subtree_nodes,
             new_node_id: self.new_node_id.clone(),
-            _types: PhantomData,
         };
         debug_assert_eq!(removed_nodes_count, removed_subtree.nodes_count().get());
         Some(SubtreeRemoved {
