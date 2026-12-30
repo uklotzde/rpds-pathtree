@@ -1679,3 +1679,29 @@ fn resolve_relative_node_path_from_outdated_node() {
     assert_eq!(None, resolve(&path_tree, ""));
     assert_eq!(None, resolve(&path_tree, "renamed"));
 }
+
+#[test]
+fn ancestors_of_outdated_nodes() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar"]);
+    let parent_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
+    let outdated_node = Arc::clone(find_node(&path_tree, "/foo/bar").unwrap());
+    path_tree
+        .insert_or_update_child_node_value(&parent_node, "renamed", Some("bar"), NodeValue::Leaf(1))
+        .unwrap();
+
+    // The current path segment is returned.
+    assert_eq!(
+        vec!["renamed", "foo"],
+        path_tree
+            .ancestor_nodes(&outdated_node)
+            .map(|edge| edge.path_segment)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(2, path_tree.ancestor_nodes_count(&outdated_node));
+
+    // Nodes that do not exist have no ancestors, even if their former parent still exists.
+    path_tree.remove_subtree_by_id(outdated_node.id).unwrap();
+    assert!(path_tree.lookup_node(parent_node.id).is_some());
+    assert_eq!(0, path_tree.ancestor_nodes(&outdated_node).count());
+    assert_eq!(0, path_tree.ancestor_nodes_count(&outdated_node));
+}

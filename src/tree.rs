@@ -1066,6 +1066,9 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// Returns the parent node and the respective path segment from the child node
     /// in bottom-up order.
+    ///
+    /// The node is identified by its id, i.e. the given node might be outdated.
+    /// The iterator is empty if the tree does not contain a node with this id.
     pub fn ancestor_nodes<'a>(
         &'a self,
         node: &'a Arc<TreeNode<T>>,
@@ -1074,6 +1077,9 @@ impl<T: PathTreeTypes> PathTree<T> {
     }
 
     /// The number of parent nodes of the given node up to the root node.
+    ///
+    /// The node is identified by its id, i.e. the given node might be outdated.
+    /// Returns 0 if the tree does not contain a node with this id.
     #[must_use]
     pub fn ancestor_nodes_count(&self, node: &Arc<TreeNode<T>>) -> usize {
         self.ancestor_nodes(node).count()
@@ -1243,14 +1249,13 @@ pub struct AncestorTreeNodeIter<'a, T: PathTreeTypes> {
 impl<'a, T: PathTreeTypes> AncestorTreeNodeIter<'a, T> {
     /// Create a new iterator over all ancestor nodes of the given node.
     ///
-    /// The given node must exist in the tree. This is only checked in
-    /// debug builds. Otherwise the iterator will be empty.
+    /// The node is identified by its id, i.e. the given node might be outdated.
+    /// The iterator is empty if the tree does not contain a node with this id.
     #[must_use]
     pub fn new(tree: &'a PathTree<T>, node: &'a Arc<TreeNode<T>>) -> Self {
-        debug_assert!(tree.contains_node(node));
         Self {
             tree,
-            next_node: Some(node),
+            next_node: tree.lookup_node(node.id),
         }
     }
 }
