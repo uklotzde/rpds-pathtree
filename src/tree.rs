@@ -352,44 +352,29 @@ impl<T: PathTreeTypes> PathTree<T> {
         // TODO: Use a trie data structure and Aho-Corasick algo for faster lookup?
         let mut last_visited_node = start_node;
         let mut number_of_matched_path_segments = 0;
-        let mut partial_path_match = false;
         for path_segment in path.segments() {
             debug_assert!(!path_segment.is_empty());
-            match &last_visited_node.node {
-                Node::Leaf(_) => {
-                    // Path is too long, i.e. the remaining path segments could not be resolved.
-                    match match_path {
-                        MatchNodePath::Full => {
-                            return None;
-                        }
-                        MatchNodePath::PartialOrFull => {
-                            partial_path_match = true;
-                            break;
-                        }
+            let Some(child_node_id) = last_visited_node.node.find_child(path_segment) else {
+                // Path segment mismatch or path is too long, i.e. the remaining
+                // path segments could not be resolved.
+                return match match_path {
+                    MatchNodePath::Full => None,
+                    MatchNodePath::PartialOrFull => {
+                        // At least 1 segment must match for a partial match.
+                        let number_of_matched_segments =
+                            NonZeroUsize::new(number_of_matched_path_segments)?;
+                        debug_assert!(number_of_matched_segments.get() < path.segments().count());
+                        Some(NodePathResolved {
+                            node: last_visited_node,
+                            matched_path: NodePathMatched::Partial {
+                                number_of_matched_segments,
+                            },
+                        })
                     }
-                }
-                Node::Inner(inner_node) => {
-                    let child_node = inner_node
-                        .children
-                        .get(path_segment)
-                        .map(|node_id| self.get_node(*node_id));
-                    if let Some(child_node) = child_node {
-                        last_visited_node = child_node;
-                        number_of_matched_path_segments += 1;
-                    } else {
-                        // Path segment mismatch.
-                        match match_path {
-                            MatchNodePath::Full => {
-                                return None;
-                            }
-                            MatchNodePath::PartialOrFull => {
-                                partial_path_match = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
+                };
+            };
+            last_visited_node = self.get_node(child_node_id);
+            number_of_matched_path_segments += 1;
             debug_assert_eq!(
                 path_segment,
                 last_visited_node
@@ -400,22 +385,12 @@ impl<T: PathTreeTypes> PathTree<T> {
                     .borrow()
             );
         }
-        let matched_path = if partial_path_match {
-            // At least 1 segment must match for a partial match.
-            let number_of_matched_segments = NonZeroUsize::new(number_of_matched_path_segments)?;
-            debug_assert!(number_of_matched_segments.get() < path.segments().count());
-            NodePathMatched::Partial {
-                number_of_matched_segments,
-            }
-        } else {
-            debug_assert_eq!(number_of_matched_path_segments, path.segments().count());
-            NodePathMatched::Full {
-                number_of_segments: number_of_matched_path_segments,
-            }
-        };
+        debug_assert_eq!(number_of_matched_path_segments, path.segments().count());
         Some(NodePathResolved {
             node: last_visited_node,
-            matched_path,
+            matched_path: NodePathMatched::Full {
+                number_of_segments: number_of_matched_path_segments,
+            },
         })
     }
 
