@@ -3,7 +3,7 @@
 
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow
 
-# Same as the file name
+# Same as file name.
 name: test
 
 permissions:
@@ -16,10 +16,15 @@ on:
       - main
   workflow_dispatch:
 
+# Cancel superseded runs of pull requests, but never those on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
-  # Disable incremental compilation for faster from-scratch builds
+  # Disable incremental compilation for faster from-scratch builds.
   CARGO_INCREMENTAL: 0
-  # Disable debug info to improve cache efficiency
+  # Disable debug info to improve cache efficiency.
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: short
@@ -34,6 +39,8 @@ jobs:
 
       - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Generate Cargo.lock
         run: cargo generate-lockfile
@@ -45,5 +52,8 @@ jobs:
           shared-key: ${{ github.workflow }}-${{ github.job }}
 
       - name: Run tests
-        # Enable all features, including "expensive-debug-assertions".
-        run: cargo test --locked --all-features
+        run: cargo test --locked --workspace
+
+      # Includes "expensive-debug-assertions".
+      - name: Run tests (all features)
+        run: cargo test --locked --workspace --all-features

@@ -6,8 +6,7 @@
 [![Crates.io](https://img.shields.io/crates/v/rpds-pathtree.svg)](https://crates.io/crates/rpds-pathtree)
 [![Docs.rs](https://docs.rs/rpds-pathtree/badge.svg)](https://docs.rs/rpds-pathtree)
 [![Deps.rs](https://deps.rs/repo/github/uklotzde/rpds-pathtree/status.svg)](https://deps.rs/repo/github/uklotzde/rpds-pathtree)
-[![Security audit](https://github.com/uklotzde/rpds-pathtree/actions/workflows/security-audit.yaml/badge.svg)](https://github.com/uklotzde/rpds-pathtree/actions/workflows/security-audit.yaml)
-[![Continuous integration](https://github.com/uklotzde/rpds-pathtree/actions/workflows/continuous-integration.yaml/badge.svg)](https://github.com/uklotzde/rpds-pathtree/actions/workflows/continuous-integration.yaml)
+[![Testing](https://github.com/uklotzde/rpds-pathtree/actions/workflows/test.yaml/badge.svg)](https://github.com/uklotzde/rpds-pathtree/actions/workflows/test.yaml)
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](https://opensource.org/licenses/MPL-2.0)
 
 Immutable (persistent), path-addressable tree data structure.
