@@ -188,26 +188,11 @@ where
 
     /// Number of descendants of this node
     ///
-    /// Recursively counts all descendants of this node. Children that do not
-    /// exist in the given tree are ignored, e.g. if this node is outdated.
-    ///
-    /// More efficient than `descendants().count()`.
+    /// Counts all direct and indirect descendants of this node. Children that do
+    /// not exist in the given tree are ignored, e.g. if this node is outdated.
     pub fn descendants_count<'a>(&'a self, tree: &'a PathTree<T>) -> usize {
-        // This recursive implementation is probably faster than `descendants().count()`.
-        // TODO: Replace by a non-recursive version.
-        self.children().fold(
-            0,
-            |count,
-             HalfEdge {
-                 path_segment: _,
-                 node_id,
-             }| {
-                count
-                    + tree
-                        .lookup_node(node_id)
-                        .map_or(0, |node| 1 + node.node.descendants_count(tree))
-            },
-        )
+        // Not recursive to prevent stack overflows for deep trees.
+        self.descendants(tree).count()
     }
 }
 

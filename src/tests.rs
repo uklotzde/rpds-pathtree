@@ -1619,3 +1619,24 @@ fn descendants_of_outdated_nodes() {
     assert_eq!(2, outdated_inner_node.children_count());
     assert_eq!(1, outdated_inner_node.descendants_count(&path_tree));
 }
+
+#[test]
+fn count_descendants_of_deep_tree() {
+    // Deep enough to overflow the stack when using recursion.
+    const DEPTH: usize = 100_000;
+    let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-1));
+    path_tree
+        .insert_or_update_node_value(
+            &SlashPath::new(Cow::Owned("/x".repeat(DEPTH))),
+            NodeValue::Leaf(1),
+            &mut || -1,
+            |_| None,
+        )
+        .unwrap();
+
+    assert_eq!(
+        DEPTH,
+        path_tree.descendant_nodes_count(path_tree.root_node())
+    );
+    assert_eq!(1 + DEPTH, path_tree.nodes_count().get());
+}
