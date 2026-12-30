@@ -567,7 +567,12 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// The parent node must exist and it must be an inner node.
     ///
     /// By providing `old_child_path_segment` an existing node could
-    /// be renamed and updated. This will retain its `NodeId`.
+    /// be renamed and updated. This will retain its `NodeId`. If no
+    /// such node exists then a new node is inserted.
+    ///
+    /// If a different node already exists at `child_path_segment` then
+    /// it is replaced, i.e. it is removed from the tree together with all
+    /// its descendants and returned as [`ParentNodeUpdated::removed_subtree`].
     ///
     /// Returns the updated parent node and the inserted/updated child node.
     ///
@@ -612,28 +617,8 @@ impl<T: PathTreeTypes> PathTree<T> {
                 };
                 let updated_child_node =
                     old_child_node.try_clone_with_parent_and_value(Some(new_parent), new_value)?;
-                let (mut inner_node, removed_subtree) = if let Some(subtree_root_node_id) =
-                    parent_node.node.find_child(child_path_segment)
-                {
-                    log::debug!(
-                        "Removing child node {child_node_id} with subtree from {child_path_segment:?}"
-                    );
-                    let removed_subtree = self.remove_subtree_by_id(subtree_root_node_id);
-                    debug_assert!(removed_subtree.is_some());
-                    let SubtreeRemoved {
-                        parent_node,
-                        child_path_segment: removed_child_path_segment,
-                        removed_subtree,
-                    } = removed_subtree.expect("subtree has been removed");
-                    debug_assert_eq!(removed_child_path_segment.borrow(), child_path_segment);
-                    let Node::Inner(inner_node) = &parent_node.node else {
-                        unreachable!();
-                    };
-                    (inner_node.clone(), Some(removed_subtree))
-                } else {
-                    // The (new) child path segment is not occupied by a node/subtree.
-                    (inner_node.clone(), None)
-                };
+                let (mut inner_node, removed_subtree) =
+                    self.remove_child_subtree(inner_node, child_path_segment);
                 // Move the updated node to the new, empty location.
                 log::debug!(
                     "Moving child node {child_node_id} from {old_child_path_segment:?} to {child_path_segment:?}"
@@ -651,6 +636,10 @@ impl<T: PathTreeTypes> PathTree<T> {
                 (new_child_node, Some((inner_node, removed_subtree)))
             }
         } else {
+            // The child path segment might be occupied by a node/subtree if the node
+            // with the old child path segment does not exist.
+            let (mut inner_node, removed_subtree) =
+                self.remove_child_subtree(inner_node, child_path_segment);
             let child_node_id = self.new_node_id();
             log::debug!("Adding new child node {child_node_id}");
             debug_assert!(!self.nodes.contains_key(&child_node_id));
@@ -670,15 +659,11 @@ impl<T: PathTreeTypes> PathTree<T> {
                 "Inserted new child node {new_child_node:?}",
                 new_child_node = *new_child_node,
             );
-            let mut inner_node = inner_node.clone();
-            if let Some(child_node_id_mut) = inner_node.children.get_mut(child_path_segment) {
-                *child_node_id_mut = child_node_id;
-            } else {
-                inner_node
-                    .children
-                    .insert_mut(T::path_segment_to_owned(child_path_segment), child_node_id);
-            }
-            (new_child_node, Some((inner_node, None)))
+            debug_assert!(!inner_node.children.contains_key(child_path_segment));
+            inner_node
+                .children
+                .insert_mut(T::path_segment_to_owned(child_path_segment), child_node_id);
+            (new_child_node, Some((inner_node, removed_subtree)))
         };
         let parent = inner_node_and_removed_subtree.map(|(inner_node, removed_subtree)| {
             let new_parent_node = update_parent_node(
@@ -698,6 +683,38 @@ impl<T: PathTreeTypes> PathTree<T> {
             node: child_node,
             parent,
         })
+    }
+
+    /// Vacate a child path segment of an inner node.
+    ///
+    /// Returns the inner node without the child and the removed subtree,
+    /// if the child path segment was occupied.
+    fn remove_child_subtree(
+        &mut self,
+        inner_node: &InnerNode<T>,
+        child_path_segment: &T::PathSegment,
+    ) -> (InnerNode<T>, Option<Self>) {
+        let mut inner_node = inner_node.clone();
+        let removed_subtree = inner_node
+            .find_child(child_path_segment)
+            .and_then(|child_node_id| {
+                log::debug!(
+                    "Removing child node {child_node_id} with subtree from {child_path_segment:?}"
+                );
+                self.remove_subtree_by_id(child_node_id)
+            })
+            .map(
+                |SubtreeRemoved {
+                     parent_node: _,
+                     child_path_segment: removed_child_path_segment,
+                     removed_subtree,
+                 }| {
+                    debug_assert_eq!(removed_child_path_segment.borrow(), child_path_segment);
+                    removed_subtree
+                },
+            );
+        inner_node.children.remove_mut(child_path_segment);
+        (inner_node, removed_subtree)
     }
 
     /// Update a node value in the tree.

@@ -1413,3 +1413,27 @@ fn replace_and_rename_leaf_node_with_subtree() {
     assert_eq!(4, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);
 }
+
+#[test]
+fn insert_child_node_with_missing_old_child_replaces_occupying_subtree() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/b/x/y", "/c"]);
+    let root_node = Arc::clone(path_tree.root_node());
+    let occupying_node_id = find_node(&path_tree, "/b").unwrap().id;
+
+    // The old child node "/a" does not exist.
+    let NodeInsertedOrUpdated { node, parent } = path_tree
+        .insert_or_update_child_node_value(&root_node, "b", Some("a"), NodeValue::Leaf(42))
+        .unwrap();
+
+    assert_ne!(occupying_node_id, node.id);
+    assert!(Arc::ptr_eq(&node, find_node(&path_tree, "/b").unwrap()));
+    // The occupying node has been removed with all its descendants.
+    let removed_subtree = parent.unwrap().removed_subtree.unwrap();
+    assert_eq!(occupying_node_id, removed_subtree.root_node_id());
+    assert_eq!(3, removed_subtree.nodes_count().get());
+    assert!(find_node(&removed_subtree, "/x/y").is_some());
+    assert_all_nodes_reachable(&removed_subtree);
+    assert!(path_tree.lookup_node(occupying_node_id).is_none());
+    assert_eq!(3, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+}
