@@ -3,42 +3,28 @@
 
 use std::sync::Arc;
 
-use derive_more::{Eq, PartialEq};
-
 use crate::{PathTreeTypes, TreeNode};
 
-/// Half-edge to another node in the tree.
+/// Edge between a parent and a child node.
 ///
-/// Owns the path segment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HalfEdgeOwned<T: PathTreeTypes> {
-    /// Path segment from the (implicit) source to the target node.
-    pub path_segment: T::PathSegmentOwned,
-
-    /// The id of the target node.
-    pub node_id: T::NodeId,
-}
-
-/// Half-edge to another node in the tree.
-///
-/// Borrows the path segment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HalfEdge<'a, T: PathTreeTypes> {
-    /// Path segment from the (implicit) source to the target node.
-    pub path_segment: &'a T::PathSegment,
-
-    /// The id of the target node.
-    pub node_id: T::NodeId,
-}
-
-/// Half-edge to another node in the tree.
-///
-/// Borrows the path segment.
+/// Returned when visiting nodes in the tree.
 #[derive(Debug, Clone)]
-pub struct HalfEdgeTreeNode<'a, T: PathTreeTypes> {
-    /// Path segment from the (implicit) source to the target node.
+pub struct Edge<'a, T: PathTreeTypes> {
+    /// Path segment from the parent to the child node.
     pub path_segment: &'a T::PathSegment,
 
-    /// The target node.
+    /// The visited node.
+    ///
+    /// Either the child node when descending or the parent node when ascending.
     pub node: &'a Arc<TreeNode<T>>,
+}
+
+/// Link from a child to its parent node.
+#[derive(Debug, Clone)]
+pub(crate) struct ParentLink<T: PathTreeTypes> {
+    /// Path segment from the parent to the child node.
+    pub(crate) path_segment: T::PathSegmentOwned,
+
+    /// The id of the parent node.
+    pub(crate) node_id: T::NodeId,
 }

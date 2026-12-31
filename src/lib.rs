@@ -4,19 +4,18 @@
 //! Immutable, path-addressable tree data structure.
 
 mod edge;
-pub use self::edge::{HalfEdge, HalfEdgeOwned, HalfEdgeTreeNode};
+pub use self::edge::Edge;
 
 mod node;
-pub use self::node::{DepthFirstDescendantsIter, InnerNode, LeafNode, Node, NodeValue};
+pub use self::node::{NodeValue, NodeValueOf, TreeNode};
 
 mod path;
 pub use self::path::{RootPath, SegmentedPath};
 
 mod tree;
 pub use self::tree::{
-    AncestorTreeNodeIter, InsertSubtreeError, InsertedOrUpdated, LeafNodeConflict, MatchNodePath,
-    MoveNodeError, NewNodeId, NodeMoved, NodePathMatched, NodePathResolved, PathTree,
-    PathTreeTypes, SetChildError, SetValueError, SubtreeRemoved, TreeNode,
+    InsertSubtreeError, InsertedOrUpdated, LeafNodeConflict, MoveNodeError, NewNodeId, NodeMoved,
+    NodePathResolved, PathTree, PathTreeTypes, SetChildError, SetValueError, SubtreeRemoved,
 };
 
 type HashMap<K, V> = rpds::HashTrieMapSync<K, V>;

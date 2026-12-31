@@ -1,129 +1,166 @@
 // SPDX-FileCopyrightText: The rpds-pathtree authors
 // SPDX-License-Identifier: MPL-2.0
 
-use std::{borrow::Borrow as _, sync::Arc};
+use std::borrow::Borrow as _;
 
-use crate::{HalfEdge, HashMap, PathTree, PathTreeTypes, TreeNode};
+use crate::{Edge, HashMap, PathTree, PathTreeTypes, edge::ParentLink};
 
-#[derive(Debug, Clone)]
-pub enum NodeValue<T: PathTreeTypes> {
-    Inner(T::InnerValue),
-    Leaf(T::LeafValue),
+/// Value of either an inner or a leaf node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NodeValue<I, L> {
+    Inner(I),
+    Leaf(L),
 }
 
-#[derive(Debug, Clone)]
-pub enum Node<T>
-where
-    T: PathTreeTypes,
-{
-    Inner(InnerNode<T>),
-    Leaf(LeafNode<T::LeafValue>),
-}
+/// The [`NodeValue`] type of a [`PathTree`].
+pub type NodeValueOf<T> =
+    NodeValue<<T as PathTreeTypes>::InnerValue, <T as PathTreeTypes>::LeafValue>;
 
-impl<T> Node<T>
-where
-    T: PathTreeTypes,
-{
-    pub(crate) fn from_value_without_children(value: NodeValue<T>) -> Self {
-        let node = match value {
-            NodeValue::Inner(value) => Self::Inner(InnerNode::new(value)),
-            NodeValue::Leaf(value) => Self::Leaf(LeafNode::new(value)),
-        };
-        debug_assert_eq!(node.children_count(), 0);
-        node
-    }
-
-    pub const fn inner_value(&self) -> Option<&T::InnerValue> {
+impl<I, L> NodeValue<I, L> {
+    /// The value of an inner node.
+    pub fn inner(self) -> Option<I> {
         match self {
-            Self::Inner(InnerNode { value, .. }) => Some(value),
-            Self::Leaf(LeafNode { .. }) => None,
+            Self::Inner(value) => Some(value),
+            Self::Leaf(_) => None,
         }
     }
 
-    pub const fn leaf_value(&self) -> Option<&T::LeafValue> {
+    /// The value of a leaf node.
+    pub fn leaf(self) -> Option<L> {
         match self {
-            Self::Leaf(LeafNode { value, .. }) => Some(value),
-            Self::Inner(InnerNode { .. }) => None,
+            Self::Inner(_) => None,
+            Self::Leaf(value) => Some(value),
         }
     }
 }
 
-impl<T> From<InnerNode<T>> for Node<T>
-where
-    T: PathTreeTypes,
-{
-    fn from(inner: InnerNode<T>) -> Self {
-        Self::Inner(inner)
-    }
+/// Immutable node in the tree.
+#[derive(Debug, Clone)]
+pub struct TreeNode<T: PathTreeTypes> {
+    pub(crate) id: T::NodeId,
+
+    /// Link to the parent node.
+    ///
+    /// Must be `None` for the root node and `Some` for all other nodes.
+    pub(crate) parent: Option<ParentLink<T>>,
+
+    pub(crate) content: NodeContent<T>,
 }
 
-impl<T> From<LeafNode<T::LeafValue>> for Node<T>
-where
-    T: PathTreeTypes,
-{
-    fn from(leaf: LeafNode<T::LeafValue>) -> Self {
-        Self::Leaf(leaf)
+impl<T: PathTreeTypes> TreeNode<T> {
+    /// Identifier for direct lookup.
+    #[must_use]
+    pub const fn id(&self) -> T::NodeId {
+        self.id
     }
-}
 
-impl<T> Node<T>
-where
-    T: PathTreeTypes,
-{
-    /// Returns an iterator over all children of this node
+    /// The path segment from the parent node to this node and the id of the parent node.
+    ///
+    /// Returns `None` for the root node.
+    #[must_use]
+    pub fn parent(&self) -> Option<(&T::PathSegment, T::NodeId)> {
+        self.parent.as_ref().map(
+            |ParentLink {
+                 path_segment,
+                 node_id,
+             }| (path_segment.borrow(), *node_id),
+        )
+    }
+
+    /// The value of this node.
+    #[must_use]
+    pub const fn value(&self) -> NodeValue<&T::InnerValue, &T::LeafValue> {
+        match &self.content {
+            NodeContent::Inner(InnerNode { children: _, value }) => NodeValue::Inner(value),
+            NodeContent::Leaf(value) => NodeValue::Leaf(value),
+        }
+    }
+
+    /// The path segments and ids of all children.
     ///
     /// Only includes direct children, not grandchildren or other descendants.
-    pub fn children(&self) -> impl ExactSizeIterator<Item = HalfEdge<'_, T>> + '_ {
-        match self {
-            Self::Inner(inner) => itertools::Either::Left(inner.children()),
-            Self::Leaf(_) => itertools::Either::Right(std::iter::empty()),
-        }
-    }
-
-    /// Returns the number of children.
+    /// In arbitrary but stable ordering. Leaf nodes have no children.
     ///
-    /// Only includes direct children, not grandchildren or other descendants.
-    ///
-    /// In constant time, i.e. O(1).
-    pub fn children_count(&self) -> usize {
-        match self {
-            Self::Inner(inner) => inner.children_count(),
-            Self::Leaf(_) => 0,
+    /// The number of children is available in constant time, i.e. O(1).
+    pub fn children(&self) -> impl ExactSizeIterator<Item = (&T::PathSegment, T::NodeId)> {
+        match &self.content {
+            NodeContent::Inner(InnerNode { children, value: _ }) => itertools::Either::Left(
+                children
+                    .iter()
+                    .map(|(path_segment, node_id)| (path_segment.borrow(), *node_id)),
+            ),
+            NodeContent::Leaf(_) => itertools::Either::Right(std::iter::empty()),
         }
     }
 
     /// Find a child node by its path segment.
     ///
     /// Returns the id of the child node or `None` if not found.
-    pub fn find_child(&self, child_path_segment: &T::PathSegment) -> Option<T::NodeId> {
-        match self {
-            Self::Inner(inner) => inner.find_child(child_path_segment),
-            Self::Leaf(_) => None,
+    #[must_use]
+    pub fn find_child(&self, path_segment: &T::PathSegment) -> Option<T::NodeId> {
+        match &self.content {
+            NodeContent::Inner(inner_node) => inner_node.find_child(path_segment),
+            NodeContent::Leaf(_) => None,
         }
     }
 
-    pub(crate) fn descendants<'a>(
-        &'a self,
-        tree: &'a PathTree<T>,
-    ) -> DepthFirstDescendantsIter<'a, T> {
-        DepthFirstDescendantsIter::new(tree, self.children())
+    /// Clones the node while replacing all node ids.
+    pub(crate) fn clone_with_node_ids(&self, map_node_id: impl Fn(T::NodeId) -> T::NodeId) -> Self {
+        let Self {
+            id,
+            parent,
+            content,
+        } = self;
+        let parent = parent.as_ref().map(
+            |ParentLink {
+                 path_segment,
+                 node_id,
+             }| ParentLink {
+                path_segment: path_segment.clone(),
+                node_id: map_node_id(*node_id),
+            },
+        );
+        let content = match content {
+            NodeContent::Inner(InnerNode { children, value }) => NodeContent::Inner(InnerNode {
+                children: children
+                    .iter()
+                    .map(|(path_segment, node_id)| (path_segment.clone(), map_node_id(*node_id)))
+                    .collect(),
+                value: value.clone(),
+            }),
+            NodeContent::Leaf(value) => NodeContent::Leaf(value.clone()),
+        };
+        Self {
+            id: map_node_id(*id),
+            parent,
+            content,
+        }
     }
 }
 
-/// Intrinsic data of an inner node.
+/// The value and the children of a node.
 #[derive(Debug, Clone)]
-pub struct InnerNode<T>
-where
-    T: PathTreeTypes,
-{
-    pub(crate) children: HashMap<T::PathSegmentOwned, T::NodeId>,
-    pub value: T::InnerValue,
+pub(crate) enum NodeContent<T: PathTreeTypes> {
+    Inner(InnerNode<T>),
+    Leaf(T::LeafValue),
 }
 
-impl<T> InnerNode<T>
-where
-    T: PathTreeTypes,
-{
+impl<T: PathTreeTypes> NodeContent<T> {
+    pub(crate) fn from_value_without_children(value: NodeValueOf<T>) -> Self {
+        match value {
+            NodeValue::Inner(value) => Self::Inner(InnerNode::new(value)),
+            NodeValue::Leaf(value) => Self::Leaf(value),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct InnerNode<T: PathTreeTypes> {
+    pub(crate) children: HashMap<T::PathSegmentOwned, T::NodeId>,
+    pub(crate) value: T::InnerValue,
+}
+
+impl<T: PathTreeTypes> InnerNode<T> {
     /// Create an empty inner node with no children
     pub(crate) fn new(value: T::InnerValue) -> Self {
         Self {
@@ -132,117 +169,48 @@ where
         }
     }
 
-    /// Edges to children of this node
-    ///
-    /// In arbitrary but stable ordering.
-    pub fn children(&self) -> impl ExactSizeIterator<Item = HalfEdge<'_, T>> + '_ {
-        self.children
-            .iter()
-            .map(|(path_segment, node_id)| HalfEdge {
-                path_segment: path_segment.borrow(),
-                node_id: *node_id,
-            })
-    }
-
-    /// Returns the number of children.
-    ///
-    /// Only includes direct children, not grandchildren or other descendants.
-    ///
-    /// In constant time, i.e. O(1).
-    pub fn children_count(&self) -> usize {
-        self.children.size()
-    }
-
-    /// Find a child node by its path segment.
-    ///
-    /// Returns the id of the child node or `None` if not found.
-    pub fn find_child(&self, child_path_segment: &T::PathSegment) -> Option<T::NodeId> {
-        self.children.get(child_path_segment).copied()
-    }
-
-    /// Number of descendants of this node
-    ///
-    /// Counts all direct and indirect descendants of this node. Children that do
-    /// not exist in the given tree are ignored, e.g. if this node is outdated.
-    pub fn descendants_count(&self, tree: &PathTree<T>) -> usize {
-        // Not recursive to prevent stack overflows for deep trees.
-        DepthFirstDescendantsIter::new(tree, self.children()).count()
+    pub(crate) fn find_child(&self, path_segment: &T::PathSegment) -> Option<T::NodeId> {
+        self.children.get(path_segment).copied()
     }
 }
 
-/// Iterator over descendants of a node
-///
-/// Returned by [`PathTree::descendant_nodes()`].
+/// Depth-first iterator over descendants of a node.
 #[derive(Debug)]
-pub struct DepthFirstDescendantsIter<'a, T>
-where
-    T: PathTreeTypes,
-{
+pub(crate) struct DescendantNodesIter<'a, T: PathTreeTypes> {
     tree: &'a PathTree<T>,
-    children_stack: Vec<HalfEdge<'a, T>>,
+    children_stack: Vec<(&'a T::PathSegment, T::NodeId)>,
 }
 
-impl<'a, T> DepthFirstDescendantsIter<'a, T>
-where
-    T: PathTreeTypes,
-{
-    pub(crate) const fn empty(tree: &'a PathTree<T>) -> Self {
-        Self {
+impl<'a, T: PathTreeTypes> DescendantNodesIter<'a, T> {
+    /// Create a new iterator over all descendants of the given node.
+    ///
+    /// All descendants of the node must exist in the tree, but not the node itself.
+    pub(crate) fn new(tree: &'a PathTree<T>, node: Option<&'a TreeNode<T>>) -> Self {
+        let mut iter = Self {
             tree,
             children_stack: Vec::new(),
+        };
+        if let Some(node) = node {
+            iter.push_children(node);
         }
-    }
-
-    fn new(tree: &'a PathTree<T>, children: impl Iterator<Item = HalfEdge<'a, T>>) -> Self {
-        let mut iter = Self::empty(tree);
-        iter.push_children(children);
         iter
     }
 
-    fn push_children(&mut self, children: impl Iterator<Item = HalfEdge<'a, T>>) {
+    fn push_children(&mut self, node: &'a TreeNode<T>) {
         let len_before = self.children_stack.len();
-        self.children_stack.extend(children);
+        self.children_stack.extend(node.children());
         // Reverse the order of children so that the first child ends up at the top of the stack.
         self.children_stack[len_before..].reverse();
     }
-
-    /// Advances the iterator and also returns the visited node.
-    ///
-    /// Avoids looking up the node again.
-    pub(crate) fn next_node(&mut self) -> Option<(HalfEdge<'a, T>, &'a Arc<TreeNode<T>>)> {
-        // Skip children that do not exist in the tree. This could only happen
-        // when starting from an outdated node.
-        let (child, node) = loop {
-            let child = self.children_stack.pop()?;
-            if let Some(node) = self.tree.lookup_node(child.node_id) {
-                break (child, node);
-            }
-        };
-        self.push_children(node.node.children());
-        Some((child, node))
-    }
 }
 
-impl<'a, T> Iterator for DepthFirstDescendantsIter<'a, T>
-where
-    T: PathTreeTypes,
-{
-    type Item = HalfEdge<'a, T>;
+impl<'a, T: PathTreeTypes> Iterator for DescendantNodesIter<'a, T> {
+    type Item = Edge<'a, T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.next_node().map(|(child, _)| child)
-    }
-}
-
-/// Intrinsic data of a leaf node.
-#[derive(Debug, Clone)]
-pub struct LeafNode<V> {
-    pub value: V,
-}
-
-impl<V> LeafNode<V> {
-    /// Create a leaf node
-    pub(crate) const fn new(value: V) -> Self {
-        Self { value }
+        let (path_segment, node_id) = self.children_stack.pop()?;
+        let node = self.tree.get_node(node_id);
+        self.push_children(node);
+        Some(Edge { path_segment, node })
     }
 }
