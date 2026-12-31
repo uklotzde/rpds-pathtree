@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: The rpds-pathtree authors
 // SPDX-License-Identifier: MPL-2.0
 
+use std::borrow::Borrow as _;
+
 use archery::{RcK, SharedPointer, SharedPointerKind};
 
 use crate::{PathTreeTypes, TreeNode};
@@ -35,4 +37,27 @@ pub(crate) struct ParentLink<T: PathTreeTypes> {
 
     /// The id of the parent node.
     pub(crate) node_id: T::NodeId,
+}
+
+impl<T: PathTreeTypes> ParentLink<T> {
+    /// Create a new link from a borrowed path segment.
+    ///
+    /// Must be invoked before modifying the tree, because it could panic.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the owned path segment is not equal to the borrowed path segment.
+    /// Continuing could replace the link to an existing child node and corrupt the
+    /// tree, because only the borrowed path segment has been checked for being vacant.
+    pub(crate) fn new(node_id: T::NodeId, path_segment: &T::PathSegment) -> Self {
+        let path_segment_owned = T::path_segment_to_owned(path_segment);
+        assert!(
+            path_segment_owned.borrow() == path_segment,
+            "owned path segment {path_segment_owned:?} differs from {path_segment:?}"
+        );
+        Self {
+            path_segment: path_segment_owned,
+            node_id,
+        }
+    }
 }

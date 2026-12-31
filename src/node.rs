@@ -5,7 +5,7 @@ use std::borrow::Borrow as _;
 
 use archery::{RcK, SharedPointerKind};
 
-use crate::{Edge, HashMap, PathTree, PathTreeTypes, edge::ParentLink};
+use crate::{HashMap, PathTreeTypes, edge::ParentLink};
 
 /// Value of either an inner or a leaf node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,7 +14,7 @@ pub enum NodeValue<I, L> {
     Leaf(L),
 }
 
-/// The [`NodeValue`] type of a [`PathTree`].
+/// The [`NodeValue`] type of a [`PathTree`](crate::PathTree).
 pub type NodeValueOf<T> =
     NodeValue<<T as PathTreeTypes>::InnerValue, <T as PathTreeTypes>::LeafValue>;
 
@@ -210,39 +210,5 @@ impl<T: PathTreeTypes, P: SharedPointerKind> InnerNode<T, P> {
 
     pub(crate) fn find_child(&self, path_segment: &T::PathSegment) -> Option<T::NodeId> {
         self.children.get(path_segment).copied()
-    }
-}
-
-/// Depth-first iterator over descendants of a node.
-#[derive(Debug)]
-pub(crate) struct DescendantNodesIter<'a, T: PathTreeTypes, P: SharedPointerKind> {
-    tree: &'a PathTree<T, P>,
-    children_stack: Vec<(&'a T::PathSegment, T::NodeId)>,
-}
-
-impl<'a, T: PathTreeTypes, P: SharedPointerKind> DescendantNodesIter<'a, T, P> {
-    /// Create a new iterator over all descendants of the given node.
-    ///
-    /// The node must not be outdated.
-    pub(crate) fn new(tree: &'a PathTree<T, P>, node: Option<&'a TreeNode<T, P>>) -> Self {
-        let mut iter = Self {
-            tree,
-            children_stack: Vec::new(),
-        };
-        if let Some(node) = node {
-            iter.children_stack.extend(node.children());
-        }
-        iter
-    }
-}
-
-impl<'a, T: PathTreeTypes, P: SharedPointerKind> Iterator for DescendantNodesIter<'a, T, P> {
-    type Item = Edge<'a, T, P>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (path_segment, node_id) = self.children_stack.pop()?;
-        let node = self.tree.get_node(node_id);
-        self.children_stack.extend(node.children());
-        Some(Edge { path_segment, node })
     }
 }
