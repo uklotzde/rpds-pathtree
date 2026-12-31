@@ -837,12 +837,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         let root_node = SharedPointer::clone(self.lookup_node(node_id)?);
         // The root node of the tree has no parent and cannot be removed.
         let parent_link = root_node.parent.clone()?;
-        let nodes_count_before = self.nodes.size();
-        let removed = self.nodes.remove_mut(&node_id);
-        debug_assert!(removed);
-        // The descendants of the removed node could still be collected, even though
-        // the tree is already incomplete.
-        let descendant_nodes = DescendantNodesIter::new(self, Some(&root_node))
+        let descendant_nodes = self
+            .descendant_nodes(node_id)
             .map(
                 |Edge {
                      path_segment: _,
@@ -850,14 +846,10 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
                  }| SharedPointer::clone(node),
             )
             .collect::<Vec<_>>();
-        for node in &descendant_nodes {
+        for node in std::iter::once(&root_node).chain(&descendant_nodes) {
             let removed = self.nodes.remove_mut(&node.id);
             debug_assert!(removed);
         }
-        debug_assert_eq!(
-            nodes_count_before,
-            self.nodes.size() + 1 + descendant_nodes.len()
-        );
         // Disconnect the subtree from the parent node.
         update_children(&mut self.nodes, parent_link.node_id, |children| {
             children.remove_mut(parent_link.path_segment.borrow());

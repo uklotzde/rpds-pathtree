@@ -223,7 +223,7 @@ pub(crate) struct DescendantNodesIter<'a, T: PathTreeTypes, P: SharedPointerKind
 impl<'a, T: PathTreeTypes, P: SharedPointerKind> DescendantNodesIter<'a, T, P> {
     /// Create a new iterator over all descendants of the given node.
     ///
-    /// All descendants of the node must exist in the tree, but not the node itself.
+    /// The node must not be outdated.
     pub(crate) fn new(tree: &'a PathTree<T, P>, node: Option<&'a TreeNode<T, P>>) -> Self {
         let mut iter = Self {
             tree,
