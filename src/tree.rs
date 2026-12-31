@@ -215,6 +215,18 @@ impl<T: PathTreeTypes, P: SharedPointerKind> Clone for SubtreeRemoved<T, P> {
     }
 }
 
+/// The nodes of a subtree that have been removed from a tree.
+struct DetachedSubtree<T: PathTreeTypes, P: SharedPointerKind> {
+    /// The former link to the parent node.
+    parent_link: ParentLink<T>,
+
+    /// The unmodified root node of the subtree, i.e. still with its parent link.
+    root_node: SharedPointer<TreeNode<T, P>, P>,
+
+    /// All descendants of the root node.
+    descendant_nodes: Vec<SharedPointer<TreeNode<T, P>, P>>,
+}
+
 /// Cheaply clonable path tree structure.
 ///
 /// The type parameter `P` selects the kind of reference-counting pointer that is
@@ -790,49 +802,69 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     /// Returns the removed subtree or `None` if unchanged.
     /// The node ids in the removed subtree remain unchanged.
     pub fn remove_subtree(&mut self, node_id: T::NodeId) -> Option<SubtreeRemoved<T, P>> {
-        let mut node = SharedPointer::clone(self.lookup_node(node_id)?);
-        // The root node has no parent and cannot be removed.
-        let ParentLink {
-            path_segment: child_path_segment,
-            node_id: parent_node_id,
-        } = node.parent.clone()?;
-        let nodes_count_before = self.nodes.size();
-        let removed = self.nodes.remove_mut(&node_id);
-        debug_assert!(removed);
-        // Split off the nodes of the subtree from the remaining nodes. The descendants
-        // of the removed node could still be collected, even though the tree is already
-        // incomplete.
-        let mut subtree_nodes: HashMap<_, _, P> = DescendantNodesIter::new(self, Some(&node))
-            .map(
-                |Edge {
-                     path_segment: _,
-                     node,
-                 }| (node.id, SharedPointer::clone(node)),
-            )
+        let DetachedSubtree {
+            parent_link:
+                ParentLink {
+                    path_segment: child_path_segment,
+                    node_id: parent_node_id,
+                },
+            mut root_node,
+            descendant_nodes,
+        } = self.detach_subtree(node_id)?;
+        SharedPointer::make_mut(&mut root_node).parent = None;
+        let nodes = std::iter::once(root_node)
+            .chain(descendant_nodes)
+            .map(|node| (node.id, node))
             .collect();
-        for node_id in subtree_nodes.keys() {
-            let removed = self.nodes.remove_mut(node_id);
-            debug_assert!(removed);
-        }
-        // Disconnect the subtree from the parent node.
-        update_children(&mut self.nodes, parent_node_id, |children| {
-            children.remove_mut(child_path_segment.borrow());
-        });
-        SharedPointer::make_mut(&mut node).parent = None;
-        subtree_nodes.insert_mut(node_id, node);
         let removed_subtree = Self {
             root_node_id: node_id,
-            nodes: subtree_nodes,
+            nodes,
             new_node_id: self.new_node_id.clone(),
         };
-        debug_assert_eq!(
-            nodes_count_before,
-            self.nodes.size() + removed_subtree.nodes.size()
-        );
         Some(SubtreeRemoved {
             parent_node_id,
             child_path_segment,
             removed_subtree,
+        })
+    }
+
+    /// Remove a node and its descendants without building a new tree from them.
+    ///
+    /// Returns `None` if the node does not exist or if it is the root node. The
+    /// tree remains unchanged in this case.
+    fn detach_subtree(&mut self, node_id: T::NodeId) -> Option<DetachedSubtree<T, P>> {
+        let root_node = SharedPointer::clone(self.lookup_node(node_id)?);
+        // The root node of the tree has no parent and cannot be removed.
+        let parent_link = root_node.parent.clone()?;
+        let nodes_count_before = self.nodes.size();
+        let removed = self.nodes.remove_mut(&node_id);
+        debug_assert!(removed);
+        // The descendants of the removed node could still be collected, even though
+        // the tree is already incomplete.
+        let descendant_nodes = DescendantNodesIter::new(self, Some(&root_node))
+            .map(
+                |Edge {
+                     path_segment: _,
+                     node,
+                 }| SharedPointer::clone(node),
+            )
+            .collect::<Vec<_>>();
+        for node in &descendant_nodes {
+            let removed = self.nodes.remove_mut(&node.id);
+            debug_assert!(removed);
+        }
+        debug_assert_eq!(
+            nodes_count_before,
+            self.nodes.size() + 1 + descendant_nodes.len()
+        );
+        // Disconnect the subtree from the parent node.
+        update_children(&mut self.nodes, parent_link.node_id, |children| {
+            children.remove_mut(parent_link.path_segment.borrow());
+        });
+        Some(DetachedSubtree {
+            parent_link,
+            root_node,
+            descendant_nodes,
         })
     }
 
@@ -916,7 +948,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         // The order of removal is irrelevant. Nodes that have already been removed
         // together with an ancestor are skipped.
         for node_id in node_ids_to_remove {
-            self.remove_subtree(node_id);
+            self.detach_subtree(node_id);
         }
     }
 
