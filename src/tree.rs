@@ -692,14 +692,18 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         content: NodeContent<T, P>,
     ) -> T::NodeId {
         let id = self.new_node_id();
+        let path_segment = T::path_segment_to_owned(path_segment);
         let node = TreeNode {
             id,
-            parent: None,
+            parent: Some(ParentLink {
+                path_segment: path_segment.clone(),
+                node_id: parent_node_id,
+            }),
             content,
         };
         log::debug!("Inserting child node {node:?}");
         self.nodes.insert_mut(id, SharedPointer::new(node));
-        self.attach_child_node(parent_node_id, path_segment, id);
+        insert_child(&mut self.nodes, parent_node_id, path_segment, id);
         id
     }
 
@@ -720,10 +724,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
             path_segment: path_segment.clone(),
             node_id: parent_node_id,
         });
-        update_children(&mut self.nodes, parent_node_id, |children| {
-            debug_assert!(!children.contains_key(path_segment.borrow()));
-            children.insert_mut(path_segment, child_node_id);
-        });
+        insert_child(&mut self.nodes, parent_node_id, path_segment, child_node_id);
     }
 
     /// Move a node with all its descendants.
@@ -1057,6 +1058,21 @@ fn try_clone_content_with_value<T: PathTreeTypes, P: SharedPointerKind>(
             Ok(NodeContent::from_value_without_children(value))
         }
     }
+}
+
+/// Add a child to an existing inner node.
+///
+/// The path segment must be vacant.
+fn insert_child<T: PathTreeTypes, P: SharedPointerKind>(
+    nodes: &mut HashMap<T::NodeId, SharedPointer<TreeNode<T, P>, P>, P>,
+    parent_node_id: T::NodeId,
+    path_segment: T::PathSegmentOwned,
+    child_node_id: T::NodeId,
+) {
+    update_children(nodes, parent_node_id, |children| {
+        debug_assert!(!children.contains_key(path_segment.borrow()));
+        children.insert_mut(path_segment, child_node_id);
+    });
 }
 
 /// Update the children of an existing inner node.
