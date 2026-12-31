@@ -721,15 +721,9 @@ impl<T: PathTreeTypes> PathTree<T> {
         // Split off the nodes of the subtree from the remaining nodes. The descendants
         // of the removed node could still be collected, even though the tree is already
         // incomplete.
-        let mut subtree_nodes: HashMap<_, _> = node
-            .node
-            .descendants(self)
-            .map(
-                |HalfEdge {
-                     path_segment: _,
-                     node_id,
-                 }| (node_id, Arc::clone(self.get_node(node_id))),
-            )
+        let mut descendants = node.node.descendants(self);
+        let mut subtree_nodes: HashMap<_, _> = std::iter::from_fn(|| descendants.next_node())
+            .map(|(_, node)| (node.id, Arc::clone(node)))
             .collect();
         for node_id in subtree_nodes.keys() {
             let removed = self.nodes.remove_mut(node_id);

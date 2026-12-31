@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: The rpds-pathtree authors
 // SPDX-License-Identifier: MPL-2.0
 
-use std::borrow::Borrow as _;
+use std::{borrow::Borrow as _, sync::Arc};
 
-use crate::{HalfEdge, HashMap, PathTree, PathTreeTypes};
+use crate::{HalfEdge, HashMap, PathTree, PathTreeTypes, TreeNode};
 
 #[derive(Debug, Clone)]
 pub enum NodeValue<T: PathTreeTypes> {
@@ -114,10 +114,7 @@ where
         &'a self,
         tree: &'a PathTree<T>,
     ) -> DepthFirstDescendantsIter<'a, T> {
-        match self {
-            Self::Inner(inner) => inner.descendants(tree),
-            Self::Leaf(_) => DepthFirstDescendantsIter::empty(tree),
-        }
+        DepthFirstDescendantsIter::new(tree, self.children())
     }
 }
 
@@ -171,19 +168,13 @@ where
         self.children.get(child_path_segment).copied()
     }
 
-    fn descendants<'a>(&'a self, tree: &'a PathTree<T>) -> DepthFirstDescendantsIter<'a, T> {
-        let mut iter = DepthFirstDescendantsIter::empty(tree);
-        iter.push_parent(self);
-        iter
-    }
-
     /// Number of descendants of this node
     ///
     /// Counts all direct and indirect descendants of this node. Children that do
     /// not exist in the given tree are ignored, e.g. if this node is outdated.
-    pub fn descendants_count<'a>(&'a self, tree: &'a PathTree<T>) -> usize {
+    pub fn descendants_count(&self, tree: &PathTree<T>) -> usize {
         // Not recursive to prevent stack overflows for deep trees.
-        self.descendants(tree).count()
+        DepthFirstDescendantsIter::new(tree, self.children()).count()
     }
 }
 
@@ -210,12 +201,33 @@ where
         }
     }
 
-    fn push_parent(&mut self, parent: &'a InnerNode<T>) {
+    fn new(tree: &'a PathTree<T>, children: impl Iterator<Item = HalfEdge<'a, T>>) -> Self {
+        let mut iter = Self::empty(tree);
+        iter.push_children(children);
+        iter
+    }
+
+    fn push_children(&mut self, children: impl Iterator<Item = HalfEdge<'a, T>>) {
         let len_before = self.children_stack.len();
-        self.children_stack.extend(parent.children());
-        debug_assert!(self.children_stack.len() >= len_before);
+        self.children_stack.extend(children);
         // Reverse the order of children so that the first child ends up at the top of the stack.
         self.children_stack[len_before..].reverse();
+    }
+
+    /// Advances the iterator and also returns the visited node.
+    ///
+    /// Avoids looking up the node again.
+    pub(crate) fn next_node(&mut self) -> Option<(HalfEdge<'a, T>, &'a Arc<TreeNode<T>>)> {
+        // Skip children that do not exist in the tree. This could only happen
+        // when starting from an outdated node.
+        let (child, node) = loop {
+            let child = self.children_stack.pop()?;
+            if let Some(node) = self.tree.lookup_node(child.node_id) {
+                break (child, node);
+            }
+        };
+        self.push_children(node.node.children());
+        Some((child, node))
     }
 }
 
@@ -226,21 +238,7 @@ where
     type Item = HalfEdge<'a, T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // Skip children that do not exist in the tree. This could only happen
-        // when starting from an outdated node.
-        let (child, node) = loop {
-            let child = self.children_stack.pop()?;
-            if let Some(node) = self.tree.lookup_node(child.node_id) {
-                break (child, node);
-            }
-        };
-        match &node.node {
-            Node::Inner(inner) => {
-                self.push_parent(inner);
-            }
-            Node::Leaf(_) => (),
-        }
-        Some(child)
+        self.next_node().map(|(child, _)| child)
     }
 }
 
