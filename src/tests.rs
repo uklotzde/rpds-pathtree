@@ -23,16 +23,10 @@ impl SlashPath<'_> {
         self.0.as_ref()
     }
 
-    fn segments(&self) -> impl DoubleEndedIterator<Item = &str> + '_ {
+    fn segments(&self) -> impl Iterator<Item = &str> {
         self.as_str()
             .split_terminator(Self::PATH_SEPARATOR)
             .filter(|segment| !segment.is_empty())
-    }
-
-    fn parent_child_segments(&self) -> (impl Iterator<Item = &str> + '_, Option<&str>) {
-        let mut segments = self.segments();
-        let child_segment = segments.next_back();
-        (segments, child_segment)
     }
 }
 
@@ -42,20 +36,11 @@ impl<'a> SlashPath<'a> {
     }
 }
 
-impl RootPath<str> for SlashPath<'_> {
-    fn is_root(&self) -> bool {
-        *self == Self::ROOT
-    }
-}
+impl RootPath<str> for SlashPath<'_> {}
 
 impl SegmentedPath<str> for SlashPath<'_> {
-    fn segments(&self) -> Box<dyn Iterator<Item = &str> + '_> {
-        Box::new(self.segments())
-    }
-
-    fn parent_child_segments(&self) -> (Box<dyn Iterator<Item = &str> + '_>, Option<&str>) {
-        let (parent_segments, child_segment) = self.parent_child_segments();
-        (Box::new(parent_segments), child_segment)
+    fn segments(&self) -> impl Iterator<Item = &str> {
+        self.segments()
     }
 }
 
@@ -468,17 +453,13 @@ fn resolve_node_path() {
     );
 }
 
-/// Another root path type that relies on the default implementation of [`RootPath::is_root()`].
+/// Another root path type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SegmentsPath(Vec<&'static str>);
 
 impl SegmentedPath<str> for SegmentsPath {
-    fn segments(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+    fn segments(&self) -> impl Iterator<Item = &str> {
         SegmentedPath::segments(self.0.as_slice())
-    }
-
-    fn parent_child_segments(&self) -> (Box<dyn Iterator<Item = &str> + '_>, Option<&str>) {
-        SegmentedPath::parent_child_segments(self.0.as_slice())
     }
 }
 
@@ -538,18 +519,26 @@ fn resolve_node_path_with_other_root_path_type() {
 
 /// An unsized, relative path that only implements [`SegmentedPath`] but not [`RootPath`].
 impl SegmentedPath<str> for [&str] {
-    fn segments(&self) -> Box<dyn Iterator<Item = &str> + '_> {
-        Box::new(self.iter().map(|segment| -> &str { segment }))
+    fn segments(&self) -> impl Iterator<Item = &str> {
+        self.iter().copied()
     }
+}
 
-    fn parent_child_segments(&self) -> (Box<dyn Iterator<Item = &str> + '_>, Option<&str>) {
-        let (child, parents) = self
-            .split_last()
-            .map_or((None, &[][..]), |(child, parents)| (Some(*child), parents));
-        (
-            Box::new(parents.iter().map(|segment| -> &str { segment })),
-            child,
-        )
+#[test]
+fn insert_or_update_node_value_with_empty_path() {
+    // All paths without segments refer to the root node.
+    for path in ["", "/", "//"] {
+        let mut path_tree = new_tree_with_leaf_nodes(&["/foo"]);
+        path_tree
+            .insert_or_update_node_value(
+                &SlashPath::new(Cow::Borrowed(path)),
+                NodeValue::Inner(1),
+                &mut || unreachable!(),
+                |_| None,
+            )
+            .unwrap();
+        assert_eq!(Some(&1), path_tree.root_node().node.inner_value());
+        assert_eq!(2, path_tree.nodes_count().get());
     }
 }
 

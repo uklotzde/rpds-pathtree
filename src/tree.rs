@@ -7,7 +7,7 @@ use derive_more::{Display, Error};
 
 use crate::{
     DepthFirstDescendantsIter, HalfEdge, HalfEdgeOwned, HalfEdgeTreeNode, HashMap, InnerNode,
-    LeafNode, Node, NodeValue, PathSegment, RootPath, SegmentedPath,
+    LeafNode, Node, NodeValue, RootPath, SegmentedPath,
 };
 
 pub trait NewNodeId<T> {
@@ -21,7 +21,7 @@ pub trait PathTreeTypes: Clone + Default + fmt::Debug {
     type InnerValue: Clone + fmt::Debug;
     type LeafValue: Clone + fmt::Debug;
     type PathSegmentOwned: Clone + Eq + Hash + fmt::Debug + Borrow<Self::PathSegment>;
-    type PathSegment: PathSegment + ?Sized;
+    type PathSegment: Eq + Hash + fmt::Debug + ?Sized + 'static;
 
     fn path_segment_to_owned(path_segment: &Self::PathSegment) -> Self::PathSegmentOwned;
 }
@@ -360,7 +360,6 @@ impl<T: PathTreeTypes> PathTree<T> {
         let mut last_visited_node = start_node;
         let mut number_of_matched_path_segments = 0;
         for path_segment in path.segments() {
-            debug_assert!(!path_segment.is_empty());
             let Some(child_node) = self.find_child_node(last_visited_node, path_segment) else {
                 // Path segment mismatch or path is too long, i.e. the remaining
                 // path segments could not be resolved.
@@ -392,28 +391,28 @@ impl<T: PathTreeTypes> PathTree<T> {
         })
     }
 
-    fn create_missing_ancestor_nodes<'a, P>(
+    /// Create all missing ancestor nodes of a child node.
+    ///
+    /// The path to the child node is split into the first segment and all
+    /// remaining segments, i.e. it must not be empty.
+    fn create_missing_ancestor_nodes<'a>(
         &mut self,
-        child_path: &'a P,
+        first_path_segment: &'a T::PathSegment,
+        remaining_path_segments: impl Iterator<Item = &'a T::PathSegment>,
         mut new_inner_value: impl FnMut() -> T::InnerValue,
         try_clone_leaf_into_inner_value: impl FnOnce(&T::LeafValue) -> Option<T::InnerValue>,
-    ) -> Result<TreeNodeParentChildContext<'a, T>, TreeNodeParentChildPathConflict<T>>
-    where
-        P: RootPath<T::PathSegment> + ?Sized,
-    {
-        debug_assert!(!child_path.is_root());
-        let (parent_path_segments, child_path_segment) = child_path.parent_child_segments();
-        let child_path_segment = child_path_segment.expect("child path segment should exist");
-        let mut parent_path_segments = parent_path_segments.peekable();
+    ) -> Result<TreeNodeParentChildContext<'a, T>, TreeNodeParentChildPathConflict<T>> {
+        let mut child_path_segment = first_path_segment;
+        let mut remaining_path_segments = remaining_path_segments.peekable();
         // Descend to the last existing ancestor node.
         let mut parent_node = self.root_node();
-        while let Some(child_node) = parent_path_segments
-            .peek()
-            .and_then(|path_segment| self.find_child_node(parent_node, path_segment))
+        while let Some(next_path_segment) = remaining_path_segments.peek().copied()
+            && let Some(child_node) = self.find_child_node(parent_node, child_path_segment)
         {
             log::debug!("Found ancestor node {child_node:?}");
             parent_node = child_node;
-            parent_path_segments.next();
+            child_path_segment = next_path_segment;
+            remaining_path_segments.next();
         }
         let mut parent_node_id = parent_node.id;
         // Only the last existing ancestor node could be a leaf node, because leaf nodes
@@ -421,13 +420,9 @@ impl<T: PathTreeTypes> PathTree<T> {
         if let Node::Leaf(LeafNode { value: leaf_value }) = &parent_node.node {
             let Some(inner_value) = try_clone_leaf_into_inner_value(leaf_value) else {
                 // Keep this leaf node
-                let path_segment = parent_path_segments
-                    .peek()
-                    .copied()
-                    .unwrap_or(child_path_segment);
                 return Err(TreeNodeParentChildPathConflict {
                     parent_node: Arc::clone(parent_node),
-                    child_path_segment: T::path_segment_to_owned(path_segment),
+                    child_path_segment: T::path_segment_to_owned(child_path_segment),
                 });
             };
             // Replace leaf node with empty inner node
@@ -440,17 +435,18 @@ impl<T: PathTreeTypes> PathTree<T> {
             self.nodes.insert_mut(parent_node_id, Arc::new(inner_node));
         }
         // Add new, empty inner nodes for the remaining path segments.
-        for path_segment in parent_path_segments {
+        for next_path_segment in remaining_path_segments {
             let child_node_id = self.new_node_id();
             self.insert_child_node(
                 child_node_id,
                 HalfEdgeOwned {
-                    path_segment: T::path_segment_to_owned(path_segment),
+                    path_segment: T::path_segment_to_owned(child_path_segment),
                     node_id: parent_node_id,
                 },
                 InnerNode::new(new_inner_value()).into(),
             );
             parent_node_id = child_node_id;
+            child_path_segment = next_path_segment;
         }
         Ok(TreeNodeParentChildContext {
             parent_node_id,
@@ -481,13 +477,16 @@ impl<T: PathTreeTypes> PathTree<T> {
     where
         P: RootPath<T::PathSegment> + ?Sized,
     {
-        if path.is_root() {
+        let mut path_segments = path.segments();
+        let Some(first_path_segment) = path_segments.next() else {
+            // The root path has no segments.
             let old_root_node = Arc::clone(self.root_node());
             let node = self.update_node_value(&old_root_node, new_value)?;
             return Ok(NodeInsertedOrUpdated { node, parent: None });
-        }
+        };
         match self.create_missing_ancestor_nodes(
-            path,
+            first_path_segment,
+            path_segments,
             new_inner_value,
             try_clone_leaf_into_inner_value,
         ) {
