@@ -827,6 +827,10 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// Executed in constant time, i.e. O(1). But only if not both
     /// debug assertions and the feature "expensive-debug-assertions"
     /// are enabled.
+    ///
+    /// # Panics
+    ///
+    /// Never panics, because a tree always contains at least a root node.
     #[must_use]
     pub fn nodes_count(&self) -> NonZeroUsize {
         let nodes_count = self.nodes.size();
@@ -839,12 +843,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             );
             debug_assert_eq!(nodes_count, self.nodes().count());
         }
-        // SAFETY: A tree always contains at least a root node.
-        debug_assert!(nodes_count > 0);
-        #[expect(unsafe_code, reason = "a tree is never empty")]
-        unsafe {
-            NonZeroUsize::new_unchecked(nodes_count)
-        }
+        NonZeroUsize::new(nodes_count).expect("a tree always contains a root node")
     }
 
     /// Iterator over all direct children of the given node.
