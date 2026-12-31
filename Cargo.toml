@@ -23,9 +23,9 @@ log = "0.4.35"
 rpds = "1.2.1"
 
 [features]
-"default" = []
+default = []
 # Enables additional debug assertions that may severely impact the runtime performance.
-"expensive-debug-assertions" = []
+expensive-debug-assertions = []
 
 [lints.rust]
 elided_lifetimes_in_paths = "warn"
