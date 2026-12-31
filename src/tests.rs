@@ -3,6 +3,7 @@
 
 use std::{
     borrow::Cow,
+    hash::{Hash, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
 };
@@ -742,11 +743,13 @@ fn rename_node() {
     assert_eq!(6, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);
 
-    // Renaming a node to its current name has no effect.
-    let node = Arc::clone(path_tree.lookup_node(bar_id).unwrap());
+    // Renaming a node to its current name preserves the tree structure.
     let NodeMoved { replaced_subtree } = path_tree.move_node(bar_id, foo_id, "bar2").unwrap();
     assert!(replaced_subtree.is_none());
-    assert!(path_tree.contains_node(&node));
+    assert_eq!(bar_id, find_node(&path_tree, "/foo/bar2").unwrap().id());
+    assert!(find_node(&path_tree, "/foo/bar2/x").is_some());
+    assert_eq!(6, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
 
     // Replace a sibling.
     let NodeMoved { replaced_subtree } = path_tree.move_node(bar_id, foo_id, "baz").unwrap();
@@ -759,6 +762,70 @@ fn rename_node() {
     assert!(find_node(&path_tree, "/foo/baz/x").is_some());
     assert_eq!(4, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);
+}
+
+#[derive(Debug, Clone)]
+struct CaseInsensitive(&'static str);
+
+impl PartialEq for CaseInsensitive {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for CaseInsensitive {}
+
+impl Hash for CaseInsensitive {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.to_ascii_lowercase().hash(state);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CaseInsensitiveTypes;
+
+impl crate::PathTreeTypes for CaseInsensitiveTypes {
+    type NodeId = usize;
+    type NewNodeId = NewNodeId;
+    type PathSegmentOwned = CaseInsensitive;
+    type PathSegment = CaseInsensitive;
+    type InnerValue = ();
+    type LeafValue = ();
+
+    fn path_segment_to_owned(path_segment: &Self::PathSegment) -> Self::PathSegmentOwned {
+        path_segment.clone()
+    }
+}
+
+#[test]
+fn rename_node_to_equal_path_segment() {
+    let mut path_tree = crate::PathTree::<CaseInsensitiveTypes>::new(
+        Default::default(),
+        crate::NodeValue::Inner(()),
+    );
+    let root_id = path_tree.root_node_id();
+    let node_id = path_tree
+        .set_child(root_id, &CaseInsensitive("foo"), crate::NodeValue::Leaf(()))
+        .unwrap()
+        .node_id();
+
+    let NodeMoved { replaced_subtree } = path_tree
+        .move_node(node_id, root_id, &CaseInsensitive("Foo"))
+        .unwrap();
+
+    assert!(replaced_subtree.is_none());
+    assert_eq!(2, path_tree.nodes_count().get());
+    // Both the link to the parent and the link to the child are updated.
+    let (path_segment, parent_node_id) = path_tree.lookup_node(node_id).unwrap().parent().unwrap();
+    assert_eq!(("Foo", root_id), (path_segment.0, parent_node_id));
+    assert_eq!(
+        vec![("Foo", node_id)],
+        path_tree
+            .root_node()
+            .children()
+            .map(|(path_segment, node_id)| (path_segment.0, node_id))
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

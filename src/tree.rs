@@ -622,6 +622,9 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// [`NodeMoved::replaced_subtree`]. This also works if the replaced node is
     /// an ancestor of the moved node.
     ///
+    /// The new path segment always replaces the current one, even if both are equal.
+    /// This matters if equal path segments could be distinguished, e.g. by their case.
+    ///
     /// In case of an error, the tree remains unchanged.
     pub fn move_node(
         &mut self,
@@ -649,13 +652,12 @@ impl<T: PathTreeTypes> PathTree<T> {
         {
             return Err(MoveNodeError::OwnSubtree);
         }
-        let replaced_node_id = new_parent_node.find_child(new_path_segment);
-        if replaced_node_id == Some(node_id) {
-            // Already at the desired location.
-            return Ok(NodeMoved {
-                replaced_subtree: None,
-            });
-        }
+        // The node itself is found if it is already at the desired location. It must
+        // still be re-attached, because equal path segments are not necessarily
+        // identical, e.g. if they are case-insensitive.
+        let replaced_node_id = new_parent_node
+            .find_child(new_path_segment)
+            .filter(|replaced_node_id| *replaced_node_id != node_id);
         log::debug!(
             "Moving node {node_id} from {old_path_segment:?} in {old_parent_node_id} to {new_path_segment:?} in {new_parent_node_id}"
         );
