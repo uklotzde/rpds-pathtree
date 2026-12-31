@@ -88,10 +88,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> TreeNode<T, P> {
     /// The value of this node.
     #[must_use]
     pub const fn value(&self) -> NodeValue<&T::InnerValue, &T::LeafValue> {
-        match &self.content {
-            NodeContent::Inner(InnerNode { children: _, value }) => NodeValue::Inner(value),
-            NodeContent::Leaf(value) => NodeValue::Leaf(value),
-        }
+        self.content.value()
     }
 
     /// The path segments and ids of all children.
@@ -178,6 +175,13 @@ impl<T: PathTreeTypes, P: SharedPointerKind> NodeContent<T, P> {
         match value {
             NodeValue::Inner(value) => Self::Inner(InnerNode::new(value)),
             NodeValue::Leaf(value) => Self::Leaf(value),
+        }
+    }
+
+    pub(crate) const fn value(&self) -> NodeValue<&T::InnerValue, &T::LeafValue> {
+        match self {
+            Self::Inner(InnerNode { children: _, value }) => NodeValue::Inner(value),
+            Self::Leaf(value) => NodeValue::Leaf(value),
         }
     }
 }

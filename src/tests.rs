@@ -785,11 +785,11 @@ fn insert_subtree() {
     assert_eq!(child_node_id, find_node_id(&path_tree, "/foo"));
     assert_eq!(
         Some(&0),
-        find_node(&path_tree, "/foo/a/b").unwrap().value().leaf()
+        leaf_value(&path_tree, find_node_id(&path_tree, "/foo/a/b"))
     );
     assert_eq!(
         Some(&1),
-        find_node(&path_tree, "/foo/c").unwrap().value().leaf()
+        leaf_value(&path_tree, find_node_id(&path_tree, "/foo/c"))
     );
     assert_eq!(6, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);

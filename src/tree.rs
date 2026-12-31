@@ -659,21 +659,25 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
 
     /// Replace the content of an existing node.
     ///
-    /// Creates a new version of the node, i.e. nodes that are referenced from
-    /// elsewhere never change.
+    /// Modifies the node in place if it is not shared. Otherwise a new version of
+    /// the node is created, i.e. nodes that are referenced from elsewhere never change.
     fn replace_node_content(&mut self, node_id: T::NodeId, new_content: NodeContent<T, P>) {
         let node = self.nodes.get_mut(&node_id).expect("node exists");
-        let new_node = TreeNode {
-            id: node_id,
-            parent: node.parent.clone(),
-            content: new_content,
-        };
         log::debug!(
             "Replacing value of node {node_id}: {old_value:?} -> {new_value:?}",
             old_value = node.value(),
-            new_value = new_node.value()
+            new_value = new_content.value()
         );
-        *node = SharedPointer::new(new_node);
+        // Not using `make_mut()`, which would needlessly clone the old content.
+        if let Some(node) = SharedPointer::get_mut(node) {
+            node.content = new_content;
+        } else {
+            *node = SharedPointer::new(TreeNode {
+                id: node_id,
+                parent: node.parent.clone(),
+                content: new_content,
+            });
+        }
     }
 
     /// Create a new node and add it as a child to its parent node.
@@ -743,15 +747,16 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         let new_parent_node = self
             .lookup_node(new_parent_node_id)
             .ok_or(MoveNodeError::ParentNotFound)?;
+        let old_parent_link = node.parent.clone().ok_or(MoveNodeError::RootNode)?;
         let ParentLink {
             path_segment: old_path_segment,
             node_id: old_parent_node_id,
-        } = node.parent.clone().ok_or(MoveNodeError::RootNode)?;
+        } = &old_parent_link;
         let NodeContent::Inner(new_parent_node) = &new_parent_node.content else {
             return Err(MoveNodeError::ParentIsLeaf);
         };
         // The current parent node is never part of the node's own subtree.
-        if new_parent_node_id != old_parent_node_id
+        if new_parent_node_id != *old_parent_node_id
             && (new_parent_node_id == node_id
                 || self
                     .ancestor_nodes(new_parent_node_id)
@@ -772,9 +777,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         );
         // The node must be detached before removing the replaced node, which
         // could be an ancestor.
-        update_children(&mut self.nodes, old_parent_node_id, |children| {
-            children.remove_mut(old_path_segment.borrow());
-        });
+        remove_child(&mut self.nodes, &old_parent_link);
         let replaced_subtree = replaced_node_id
             .and_then(|node_id| self.remove_subtree(node_id))
             .map(
@@ -831,10 +834,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     fn detach_subtree(&mut self, node_id: T::NodeId) -> Option<DetachedSubtree<T, P>> {
         let root_node = SharedPointer::clone(self.lookup_node(node_id)?);
         // The root node of the tree has no parent and cannot be removed.
-        let ParentLink {
-            path_segment,
-            node_id: parent_node_id,
-        } = root_node.parent.as_ref()?;
+        let parent_link = root_node.parent.as_ref()?;
         let descendant_nodes = self
             .descendants_of_node(&root_node)
             .map(
@@ -849,9 +849,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
             debug_assert!(removed);
         }
         // Disconnect the subtree from the parent node.
-        update_children(&mut self.nodes, *parent_node_id, |children| {
-            children.remove_mut(path_segment.borrow());
-        });
+        remove_child(&mut self.nodes, parent_link);
         Some(DetachedSubtree {
             root_node,
             descendant_nodes,
@@ -1084,6 +1082,24 @@ fn insert_child<T: PathTreeTypes, P: SharedPointerKind>(
     update_children(nodes, parent_node_id, |children| {
         debug_assert!(!children.contains_key(path_segment.borrow()));
         children.insert_mut(path_segment, child_node_id);
+    });
+}
+
+/// Remove a child from an existing inner node.
+///
+/// Only disconnects the child from its parent node. The child node itself
+/// remains unchanged.
+fn remove_child<T: PathTreeTypes, P: SharedPointerKind>(
+    nodes: &mut HashMap<T::NodeId, SharedPointer<TreeNode<T, P>, P>, P>,
+    parent_link: &ParentLink<T>,
+) {
+    let ParentLink {
+        path_segment,
+        node_id: parent_node_id,
+    } = parent_link;
+    update_children(nodes, *parent_node_id, |children| {
+        let removed = children.remove_mut(path_segment.borrow());
+        debug_assert!(removed);
     });
 }
 
