@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The rpds-pathtree authors
 // SPDX-License-Identifier: MPL-2.0
 
-use std::{borrow::Borrow, fmt, hash::Hash, num::NonZeroUsize, sync::Arc};
+use std::{borrow::Borrow, collections::HashSet, fmt, hash::Hash, num::NonZeroUsize, sync::Arc};
 
 use derive_more::{Display, Error};
 
@@ -11,7 +11,15 @@ use crate::{
     node::{DescendantNodesIter, InnerNode, NodeContent},
 };
 
+/// Generator for node ids.
 pub trait NewNodeId<T> {
+    /// Generate a new node id.
+    ///
+    /// The returned id must not be in use by any node of the tree that owns this
+    /// generator. This also applies to clones of the generator, which are owned
+    /// by clones of the tree and by removed subtrees.
+    ///
+    /// Inserting nodes into a tree panics if this requirement is violated.
     fn new_node_id(&mut self) -> T;
 }
 
@@ -228,8 +236,19 @@ impl<T: PathTreeTypes> PathTree<T> {
         }
     }
 
+    /// Generate an id for a new node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the generated id is already in use. Continuing would replace an
+    /// existing node and corrupt the tree.
     fn new_node_id(&mut self) -> T::NodeId {
-        self.new_node_id.new_node_id()
+        let node_id = self.new_node_id.new_node_id();
+        assert!(
+            !self.nodes.contains_key(&node_id),
+            "new node id {node_id} is already in use"
+        );
+        node_id
     }
 
     #[must_use]
@@ -368,6 +387,10 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// returns `None` and the tree remains unchanged.
     ///
     /// Returns the id of the inner node.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`NewNodeId`] generates an id that is already in use.
     pub fn ensure_inner_node<P>(
         &mut self,
         path: &P,
@@ -434,6 +457,10 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// In case of an error, the tree remains unchanged and the new value is
     /// returned back to the caller.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`NewNodeId`] generates an id that is already in use.
     pub fn insert_or_update_node_value<P>(
         &mut self,
         path: &P,
@@ -469,6 +496,10 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// In case of an error, the tree remains unchanged and the new value is
     /// returned back to the caller.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`NewNodeId`] generates an id that is already in use.
     pub fn set_child(
         &mut self,
         parent_node_id: T::NodeId,
@@ -547,7 +578,6 @@ impl<T: PathTreeTypes> PathTree<T> {
         content: NodeContent<T>,
     ) -> T::NodeId {
         let id = self.new_node_id();
-        debug_assert!(!self.nodes.contains_key(&id));
         let node = TreeNode {
             id,
             parent: None,
@@ -717,6 +747,11 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// In case of an error, the tree remains unchanged and the subtree is
     /// returned back to the caller.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`NewNodeId`] generates an id that is already in use. The
+    /// tree remains unchanged.
     pub fn insert_subtree(
         &mut self,
         parent_node_id: T::NodeId,
@@ -740,9 +775,18 @@ impl<T: PathTreeTypes> PathTree<T> {
             nodes,
             new_node_id: _,
         } = subtree;
+        // Generate and check all new ids before modifying the tree.
+        let mut unique_new_node_ids = HashSet::with_capacity(nodes.size());
         let new_node_ids = nodes
             .keys()
-            .map(|node_id| (*node_id, self.new_node_id()))
+            .map(|node_id| {
+                let new_node_id = self.new_node_id();
+                assert!(
+                    unique_new_node_ids.insert(new_node_id),
+                    "new node id {new_node_id} is not unique"
+                );
+                (*node_id, new_node_id)
+            })
             .collect::<std::collections::HashMap<_, _>>();
         let map_node_id =
             |node_id: T::NodeId| new_node_ids.get(&node_id).copied().unwrap_or(node_id);

@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: The rpds-pathtree authors
 // SPDX-License-Identifier: MPL-2.0
 
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+};
 
 use crate::{
     Edge, InsertSubtreeError, InsertedOrUpdated, LeafNodeConflict, MoveNodeError, NodeMoved,
@@ -953,6 +957,83 @@ fn insert_subtree_fails() {
     assert!(find_node(&path_tree, "/foo/y").is_some());
     assert_eq!(4, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);
+}
+
+/// Generates the given ids in reverse order.
+#[derive(Debug, Clone)]
+struct PredefinedNodeIds(Vec<usize>);
+
+impl crate::NewNodeId<usize> for PredefinedNodeIds {
+    fn new_node_id(&mut self) -> usize {
+        self.0.pop().unwrap()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PredefinedNodeIdTypes;
+
+impl crate::PathTreeTypes for PredefinedNodeIdTypes {
+    type NodeId = usize;
+    type NewNodeId = PredefinedNodeIds;
+    type PathSegmentOwned = String;
+    type PathSegment = str;
+    type InnerValue = ();
+    type LeafValue = ();
+
+    fn path_segment_to_owned(path_segment: &Self::PathSegment) -> Self::PathSegmentOwned {
+        path_segment.to_owned()
+    }
+}
+
+/// Creates a tree with the nodes "/" (id 0) and "/a" (id 1).
+///
+/// The given ids are generated for new nodes in reverse order.
+fn new_tree_with_predefined_node_ids(
+    mut new_node_ids: Vec<usize>,
+) -> crate::PathTree<PredefinedNodeIdTypes> {
+    new_node_ids.extend([1, 0]);
+    let mut path_tree =
+        crate::PathTree::new(PredefinedNodeIds(new_node_ids), crate::NodeValue::Inner(()));
+    path_tree
+        .set_child(0, "a", crate::NodeValue::Inner(()))
+        .unwrap();
+    path_tree
+}
+
+/// Verifies that an operation panics without modifying the tree.
+fn assert_panics_unchanged(
+    path_tree: &mut crate::PathTree<PredefinedNodeIdTypes>,
+    operation: impl FnOnce(&mut crate::PathTree<PredefinedNodeIdTypes>),
+) {
+    let nodes_before = path_tree.nodes().map(Arc::clone).collect::<Vec<_>>();
+    assert!(catch_unwind(AssertUnwindSafe(|| operation(path_tree))).is_err());
+    assert_eq!(nodes_before.len(), path_tree.nodes_count().get());
+    assert!(
+        nodes_before
+            .iter()
+            .all(|node| path_tree.contains_node(node))
+    );
+}
+
+#[test]
+fn set_child_panics_if_new_node_id_is_in_use() {
+    let mut path_tree = new_tree_with_predefined_node_ids(vec![0]);
+    assert_panics_unchanged(&mut path_tree, |path_tree| {
+        let _ = path_tree.set_child(1, "b", crate::NodeValue::Leaf(()));
+    });
+}
+
+#[test]
+fn insert_subtree_panics_if_new_node_ids_are_not_unique() {
+    let subtree = new_tree_with_predefined_node_ids(vec![]);
+    // Either an existing id or the same new id twice.
+    for new_node_ids in [vec![0, 2], vec![2, 2]] {
+        let mut path_tree = new_tree_with_predefined_node_ids(new_node_ids);
+        let subtree = subtree.clone();
+        assert_panics_unchanged(&mut path_tree, |path_tree| {
+            drop(path_tree.insert_subtree(1, "b", subtree));
+        });
+    }
 }
 
 #[test]
