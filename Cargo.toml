@@ -11,8 +11,7 @@ repository = "https://github.com/uklotzde/rpds-pathtree"
 categories = ["data-structures"]
 keywords = ["immutable", "tree", "path"]
 edition = "2024"
-# Keep rust-version in sync with `.github/workflows/audit-dependencies.yaml`
-# and `.github/workflows/test.yaml`.
+# The workflow `.github/workflows/rust-toolchains.yaml` extracts the version from this line.
 rust-version = "1.100"
 include = ["/src", "/README.md", "/LICENSES"]
 
@@ -47,7 +46,7 @@ unsafe_code = "warn"
 unused = "warn"
 
 [lints.clippy]
-pedantic = "warn"
+pedantic = { level = "warn", priority = -1 }
 clone_on_ref_ptr = "warn"
 missing_const_for_fn = "warn"
 mod_module_files = "warn"
