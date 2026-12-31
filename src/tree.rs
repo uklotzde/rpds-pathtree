@@ -722,14 +722,16 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// Both nodes must exist, the parent node must be an inner node, and the
     /// path segment must be vacant.
+    ///
+    /// Receives the owned path segment, because the conversion could panic and
+    /// must be done before modifying the tree.
     fn attach_child_node(
         &mut self,
         parent_node_id: T::NodeId,
-        path_segment: &T::PathSegment,
+        path_segment: T::PathSegmentOwned,
         child_node_id: T::NodeId,
     ) {
         debug_assert_ne!(parent_node_id, child_node_id);
-        let path_segment = path_segment_to_owned::<T>(path_segment);
         let child_node = self.nodes.get_mut(&child_node_id).expect("node exists");
         SharedPointer::make_mut(child_node).parent = Some(ParentLink {
             path_segment: path_segment.clone(),
@@ -756,7 +758,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     /// # Panics
     ///
     /// Panics if [`PathTreeTypes::path_segment_to_owned()`] returns a different
-    /// path segment.
+    /// path segment. The tree remains unchanged.
     pub fn move_node(
         &mut self,
         node_id: T::NodeId,
@@ -789,6 +791,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         let replaced_node_id = new_parent_node
             .find_child(new_path_segment)
             .filter(|replaced_node_id| *replaced_node_id != node_id);
+        // Could panic and must be done before modifying the tree.
+        let new_path_segment = path_segment_to_owned::<T>(new_path_segment);
         log::debug!(
             "Moving node {node_id} from {old_path_segment:?} in {old_parent_node_id} to {new_path_segment:?} in {new_parent_node_id}"
         );
@@ -894,11 +898,9 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// # Panics
     ///
-    /// Panics if [`NewNodeId`] generates an id that is already in use. The
-    /// tree remains unchanged.
-    ///
-    /// Panics if [`PathTreeTypes::path_segment_to_owned()`] returns a different
-    /// path segment.
+    /// Panics if [`NewNodeId`] generates an id that is already in use or if
+    /// [`PathTreeTypes::path_segment_to_owned()`] returns a different path segment.
+    /// The tree remains unchanged.
     pub fn insert_subtree(
         &mut self,
         parent_node_id: T::NodeId,
@@ -922,6 +924,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
             nodes,
             new_node_id: _,
         } = subtree;
+        // Could panic and must be done before modifying the tree.
+        let child_path_segment = path_segment_to_owned::<T>(child_path_segment);
         // Generate and check all new ids before modifying the tree.
         let mut unique_new_node_ids = HashSet::with_capacity(nodes.size());
         let new_node_ids = nodes

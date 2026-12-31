@@ -1081,16 +1081,26 @@ impl crate::PathTreeTypes for LowercasePathSegmentTypes {
     }
 }
 
+/// Creates a tree with the nodes "/", "/foo", and "/foo/bar".
+///
+/// Returns the ids of "/foo" and "/foo/bar" together with the tree.
+fn new_tree_with_lowercase_path_segments()
+-> (crate::PathTree<LowercasePathSegmentTypes>, [usize; 2]) {
+    let mut path_tree = crate::PathTree::new(Default::default(), crate::NodeValue::Inner(()));
+    let foo_id = path_tree
+        .ensure_inner_node(&SlashPath("/foo"), || (), |()| None)
+        .unwrap();
+    let bar_id = path_tree
+        .set_child(foo_id, "bar", crate::NodeValue::Leaf(()))
+        .unwrap()
+        .node_id();
+    (path_tree, [foo_id, bar_id])
+}
+
 #[test]
 fn insert_child_node_panics_if_owned_path_segment_differs() {
-    let mut path_tree = crate::PathTree::<LowercasePathSegmentTypes>::new(
-        Default::default(),
-        crate::NodeValue::Inner(()),
-    );
+    let (mut path_tree, _) = new_tree_with_lowercase_path_segments();
     let root_id = path_tree.root_node_id();
-    path_tree
-        .set_child(root_id, "foo", crate::NodeValue::Leaf(()))
-        .unwrap();
 
     // Both an occupied and a vacant path segment after the conversion.
     for path_segment in ["Foo", "Bar"] {
@@ -1099,6 +1109,34 @@ fn insert_child_node_panics_if_owned_path_segment_differs() {
         });
         assert_panics_unchanged(&mut path_tree, |path_tree| {
             let _ = path_tree.ensure_inner_node(&SlashPath(path_segment), || (), |()| None);
+        });
+    }
+}
+
+#[test]
+fn move_node_panics_if_owned_path_segment_differs() {
+    let (mut path_tree, [foo_id, bar_id]) = new_tree_with_lowercase_path_segments();
+    let root_id = path_tree.root_node_id();
+
+    // Rename the node or move it to a different parent, where the path segment is
+    // either vacant or occupied after the conversion.
+    for (node_id, new_path_segment) in [(foo_id, "Baz"), (bar_id, "Baz"), (bar_id, "Foo")] {
+        assert_panics_unchanged(&mut path_tree, |path_tree| {
+            drop(path_tree.move_node(node_id, root_id, new_path_segment));
+        });
+    }
+}
+
+#[test]
+fn insert_subtree_panics_if_owned_path_segment_differs() {
+    let (mut path_tree, [foo_id, _]) = new_tree_with_lowercase_path_segments();
+    let subtree = path_tree.clone();
+
+    // Both an occupied and a vacant path segment after the conversion.
+    for path_segment in ["Bar", "Baz"] {
+        let subtree = subtree.clone();
+        assert_panics_unchanged(&mut path_tree, |path_tree| {
+            drop(path_tree.insert_subtree(foo_id, path_segment, subtree));
         });
     }
 }
