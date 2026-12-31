@@ -33,14 +33,6 @@ where
         node
     }
 
-    /// Extracts the value and discards the children.
-    pub(crate) fn into_value(self) -> NodeValue<T> {
-        match self {
-            Self::Inner(InnerNode { value, children: _ }) => NodeValue::Inner(value),
-            Self::Leaf(LeafNode { value }) => NodeValue::Leaf(value),
-        }
-    }
-
     pub const fn inner_value(&self) -> Option<&T::InnerValue> {
         match self {
             Self::Inner(InnerNode { value, .. }) => Some(value),

@@ -14,10 +14,9 @@ pub use self::path::{RootPath, SegmentedPath};
 
 mod tree;
 pub use self::tree::{
-    AncestorTreeNodeIter, InsertOrUpdateNodeValueError, MatchNodePath, NewNodeId,
-    NodeInsertedOrUpdated, NodePathMatched, NodePathResolved, ParentNodeUpdated, PathTree,
-    PathTreeTypes, SubtreeInsertedOrReplaced, SubtreeRemoved, TreeNode,
-    TreeNodeParentChildPathConflict, UpdateNodeValueError,
+    AncestorTreeNodeIter, InsertSubtreeError, InsertedOrUpdated, LeafNodeConflict, MatchNodePath,
+    MoveNodeError, NewNodeId, NodeMoved, NodePathMatched, NodePathResolved, PathTree,
+    PathTreeTypes, SetChildError, SetValueError, SubtreeRemoved, TreeNode,
 };
 
 type HashMap<K, V> = rpds::HashTrieMapSync<K, V>;
