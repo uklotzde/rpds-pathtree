@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::{
+    assert_matches,
     borrow::Cow,
     hash::{Hash, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -54,7 +55,7 @@ struct NewNodeId {
 impl crate::NewNodeId<usize> for NewNodeId {
     fn new_node_id(&mut self) -> usize {
         let next_node_id = self.next_node_id;
-        self.next_node_id = self.next_node_id.checked_add(1).unwrap();
+        self.next_node_id = self.next_node_id.strict_add(1);
         next_node_id
     }
 }
@@ -76,10 +77,10 @@ impl crate::PathTreeTypes for PathTreeTypes {
 }
 
 // Both kinds of pointers are covered by running the tests with and without "sync".
-#[cfg(not(feature = "sync"))]
-type PtrKind = crate::RcK;
-#[cfg(feature = "sync")]
-type PtrKind = crate::ArcTK;
+cfg_select! {
+    feature = "sync" => { type PtrKind = crate::ArcTK; }
+    _ => { type PtrKind = crate::RcK; }
+}
 
 type PathTree = crate::PathTree<PathTreeTypes, PtrKind>;
 type TreeNode = crate::TreeNode<PathTreeTypes, PtrKind>;
@@ -464,24 +465,24 @@ fn set_child() {
     assert_eq!(4, path_tree.nodes_count().get());
 
     // Inner nodes with children cannot be turned into leaf nodes.
-    assert!(matches!(
+    assert_matches!(
         path_tree.set_child(root_id, "foo", NodeValue::Leaf(4)),
         Err(SetChildError::ValueTypeMismatch {
             value: NodeValue::Leaf(4)
         })
-    ));
+    );
     // Leaf nodes have no children.
     let err = path_tree
         .set_child(bar_id, "x", NodeValue::Leaf(5))
         .unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         err,
         SetChildError::LeafNodeConflict {
             leaf_node_id,
             value: _
         } if leaf_node_id == bar_id
-    ));
-    assert!(matches!(err.into_value(), NodeValue::Leaf(5)));
+    );
+    assert_matches!(err.into_value(), NodeValue::Leaf(5));
     assert_eq!(4, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);
 }
@@ -1000,26 +1001,26 @@ fn modify_tree_with_removed_node_fails() {
     path_tree.remove_subtree(removed_node_id).unwrap();
 
     assert!(path_tree.remove_subtree(removed_node_id).is_none());
-    assert!(matches!(
+    assert_matches!(
         path_tree.set_value(removed_node_id, NodeValue::Inner(1)),
         Err(SetValueError::NodeNotFound {
             value: NodeValue::Inner(1)
         })
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
         path_tree.set_child(removed_node_id, "a", NodeValue::Leaf(2)),
         Err(SetChildError::ParentNotFound {
             value: NodeValue::Leaf(2)
         })
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
         path_tree.insert_subtree(
             removed_node_id,
             "a",
             PathTree::new_with_ptr_kind(Default::default(), NodeValue::Leaf(3)),
         ),
         Err(InsertSubtreeError::ParentNotFound { subtree: _ })
-    ));
+    );
 
     assert_eq!(2, path_tree.nodes_count().get());
     assert_all_nodes_reachable(&path_tree);

@@ -57,3 +57,36 @@ jobs:
       # Includes "sync" and "expensive-debug-assertions".
       - name: Run tests (all features)
         run: cargo test --locked --workspace --all-features
+
+  # Verify the minimum supported Rust version (MSRV).
+  msrv:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install Rust toolchain
+        # Not `@1.100`, which Dependabot would update to the latest version.
+        uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in sync with `Cargo.toml`.
+          toolchain: "1.100"
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Generate Cargo.lock
+        run: cargo generate-lockfile
+
+      - name: Cache Rust toolchain and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          # The cache should not be shared between different workflows and jobs.
+          shared-key: ${{ github.workflow }}-${{ github.job }}
+
+      - name: Run tests
+        run: cargo test --locked --workspace
+
+      # Includes "sync" and "expensive-debug-assertions".
+      - name: Run tests (all features)
+        run: cargo test --locked --workspace --all-features

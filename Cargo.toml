@@ -11,8 +11,9 @@ repository = "https://github.com/uklotzde/rpds-pathtree"
 categories = ["data-structures"]
 keywords = ["immutable", "tree", "path"]
 edition = "2024"
-# Keep rust-version in sync with `.github/workflows/audit-dependencies.yaml`.
-rust-version = "1.89"
+# Keep rust-version in sync with `.github/workflows/audit-dependencies.yaml`
+# and `.github/workflows/test.yaml`.
+rust-version = "1.100"
 include = ["/src", "/README.md", "/LICENSES"]
 
 [dependencies]

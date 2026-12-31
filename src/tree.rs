@@ -470,13 +470,11 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         // TODO: Use a trie data structure and Aho-Corasick algo for faster lookup?
         let mut node = start_node;
         let mut matched_segments = 0;
-        while let Some(child_node) = path_segments
-            .peek()
-            .and_then(|path_segment| self.find_child_node(node, path_segment))
-        {
+        while let Some(child_node) = path_segments.next_if_map(|path_segment| {
+            self.find_child_node(node, path_segment).ok_or(path_segment)
+        }) {
             node = child_node;
             matched_segments += 1;
-            path_segments.next();
         }
         NodePathResolved {
             node,
