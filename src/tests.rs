@@ -93,7 +93,7 @@ impl crate::NewNodeId<usize> for NewNodeId {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct PathTreeTypes;
 
 impl crate::PathTreeTypes for PathTreeTypes {
@@ -113,7 +113,6 @@ type PathTree = crate::PathTree<PathTreeTypes>;
 type NodeValue = crate::NodeValue<PathTreeTypes>;
 
 // <https://github.com/rust-lang/api-guidelines/issues/223#issuecomment-683346783>
-#[cfg(feature = "sync")]
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     let _ = assert_send_sync::<PathTree>;

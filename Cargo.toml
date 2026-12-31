@@ -24,7 +24,6 @@ rpds = "1.2.1"
 
 [features]
 "default" = []
-"sync" = []
 # Enables additional debug assertions that may severely impact the runtime performance.
 "expensive-debug-assertions" = []
 

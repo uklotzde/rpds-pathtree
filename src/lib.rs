@@ -20,11 +20,7 @@ pub use self::tree::{
     TreeNodeParentChildPathConflict, UpdateNodeValueError,
 };
 
-#[cfg(feature = "sync")]
 type HashMap<K, V> = rpds::HashTrieMapSync<K, V>;
-
-#[cfg(not(feature = "sync"))]
-type HashMap<K, V> = rpds::HashTrieMap<K, V>;
 
 #[cfg(test)]
 mod tests;

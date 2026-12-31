@@ -15,7 +15,7 @@ pub trait NewNodeId<T> {
 }
 
 /// Type system for [`PathTree`].
-pub trait PathTreeTypes: Clone + Default + fmt::Debug {
+pub trait PathTreeTypes: Clone + fmt::Debug {
     type NodeId: Clone + Copy + Eq + Hash + fmt::Debug + fmt::Display;
     type NewNodeId: NewNodeId<Self::NodeId> + Clone + fmt::Debug;
     type InnerValue: Clone + fmt::Debug;
@@ -160,7 +160,8 @@ where
 
 /// Cheaply clonable path tree structure.
 ///
-/// Could be shared safely between multiple threads.
+/// Could be shared safely between multiple threads, if all the types that
+/// it contains are [`Send`] and [`Sync`].
 #[derive(Debug, Clone)]
 pub struct PathTree<T>
 where

@@ -11,11 +11,14 @@
 
 Immutable (persistent), path-addressable tree data structure.
 
+Trees are cheaply clonable and could be shared between threads.
+
 Based on the [`rpds`](https://crates.io/crates/rpds) crate.
 
 ## Feature Flags
 
-Thread-safety could be enabled on demand with the `"sync"` feature.
+- `"expensive-debug-assertions"`: Enables additional debug assertions that may severely impact the
+  runtime performance.
 
 ## License
 
