@@ -880,23 +880,16 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// Retain only the nodes that match the given predicate.
     ///
     /// The root node is always retained and cannot be removed.
-    ///
-    /// Returns the number of nodes that have been removed.
-    #[allow(clippy::missing_panics_doc)] // Never panics
     pub fn retain_nodes(&mut self, mut predicate: impl FnMut(&TreeNode<T>) -> bool) {
-        // TODO: Optimize by traversing the tree structure instead of iterating over
-        // all nodes in no particular order. If a subtree is removed then all its
-        // children don't need to be visited.
-        let mut node_ids_to_remove = Vec::new();
-        for node in self.nodes() {
-            if !predicate(node) && node.id != self.root_node_id() {
-                node_ids_to_remove.push(node.id);
-            }
-        }
-        // Remove the topmost subtrees first. Nodes that have already been removed
-        // together with an ancestor are then skipped.
-        node_ids_to_remove
-            .sort_by_cached_key(|node_id| self.ancestor_nodes_count(self.get_node(*node_id)));
+        // Iterating over all nodes is cheaper than traversing the tree structure, which
+        // requires a lookup for each node.
+        let node_ids_to_remove = self
+            .nodes()
+            .filter(|node| !predicate(node) && node.id != self.root_node_id())
+            .map(|node| node.id)
+            .collect::<Vec<_>>();
+        // The order of removal is irrelevant. Nodes that have already been removed
+        // together with an ancestor are skipped.
         for node_id in node_ids_to_remove {
             self.remove_subtree_by_id(node_id);
         }
