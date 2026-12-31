@@ -33,6 +33,14 @@ pub trait PathTreeTypes: Clone + fmt::Debug {
     type PathSegmentOwned: Clone + Eq + Hash + fmt::Debug + Borrow<Self::PathSegment>;
     type PathSegment: Eq + Hash + fmt::Debug + ?Sized + 'static;
 
+    /// Convert a path segment into its owned form.
+    ///
+    /// The returned path segment must be equal to the given path segment when
+    /// borrowed. In particular, it must not be normalized, e.g. by converting it
+    /// to lowercase. Normalize path segments before passing them to the tree or
+    /// use a type that considers all variants of a path segment as equal.
+    ///
+    /// Inserting or moving nodes panics if this requirement is violated.
     fn path_segment_to_owned(path_segment: &Self::PathSegment) -> Self::PathSegmentOwned;
 }
 
@@ -498,7 +506,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// # Panics
     ///
-    /// Panics if [`NewNodeId`] generates an id that is already in use.
+    /// Panics if [`NewNodeId`] generates an id that is already in use or if
+    /// [`PathTreeTypes::path_segment_to_owned()`] returns a different path segment.
     pub fn ensure_inner_node<Q>(
         &mut self,
         path: &Q,
@@ -562,7 +571,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// # Panics
     ///
-    /// Panics if [`NewNodeId`] generates an id that is already in use.
+    /// Panics if [`NewNodeId`] generates an id that is already in use or if
+    /// [`PathTreeTypes::path_segment_to_owned()`] returns a different path segment.
     pub fn insert_or_update_node_value<Q>(
         &mut self,
         path: &Q,
@@ -601,7 +611,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// # Panics
     ///
-    /// Panics if [`NewNodeId`] generates an id that is already in use.
+    /// Panics if [`NewNodeId`] generates an id that is already in use or if
+    /// [`PathTreeTypes::path_segment_to_owned()`] returns a different path segment.
     pub fn set_child(
         &mut self,
         parent_node_id: T::NodeId,
@@ -692,7 +703,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         content: NodeContent<T, P>,
     ) -> T::NodeId {
         let id = self.new_node_id();
-        let path_segment = T::path_segment_to_owned(path_segment);
+        let path_segment = path_segment_to_owned::<T>(path_segment);
         let node = TreeNode {
             id,
             parent: Some(ParentLink {
@@ -718,7 +729,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         child_node_id: T::NodeId,
     ) {
         debug_assert_ne!(parent_node_id, child_node_id);
-        let path_segment = T::path_segment_to_owned(path_segment);
+        let path_segment = path_segment_to_owned::<T>(path_segment);
         let child_node = self.nodes.get_mut(&child_node_id).expect("node exists");
         SharedPointer::make_mut(child_node).parent = Some(ParentLink {
             path_segment: path_segment.clone(),
@@ -741,6 +752,11 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     /// This matters if equal path segments could be distinguished, e.g. by their case.
     ///
     /// In case of an error, the tree remains unchanged.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`PathTreeTypes::path_segment_to_owned()`] returns a different
+    /// path segment.
     pub fn move_node(
         &mut self,
         node_id: T::NodeId,
@@ -880,6 +896,9 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// Panics if [`NewNodeId`] generates an id that is already in use. The
     /// tree remains unchanged.
+    ///
+    /// Panics if [`PathTreeTypes::path_segment_to_owned()`] returns a different
+    /// path segment.
     pub fn insert_subtree(
         &mut self,
         parent_node_id: T::NodeId,
@@ -1019,6 +1038,22 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     pub fn descendant_nodes(&self, node_id: T::NodeId) -> impl Iterator<Item = Edge<'_, T, P>> {
         DescendantNodesIter::new(self, self.lookup_node(node_id).map(AsRef::as_ref))
     }
+}
+
+/// Convert a path segment into its owned form.
+///
+/// # Panics
+///
+/// Panics if both path segments are not equal. Continuing could replace the link
+/// to an existing child node and corrupt the tree, because only the borrowed path
+/// segment has been checked for being vacant.
+fn path_segment_to_owned<T: PathTreeTypes>(path_segment: &T::PathSegment) -> T::PathSegmentOwned {
+    let path_segment_owned = T::path_segment_to_owned(path_segment);
+    assert!(
+        path_segment_owned.borrow() == path_segment,
+        "owned path segment {path_segment_owned:?} differs from {path_segment:?}"
+    );
+    path_segment_owned
 }
 
 /// Clones the content of a node with a new value.

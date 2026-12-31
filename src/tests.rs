@@ -1033,9 +1033,9 @@ fn new_tree_with_predefined_node_ids(
 }
 
 /// Verifies that an operation panics without modifying the tree.
-fn assert_panics_unchanged(
-    path_tree: &mut crate::PathTree<PredefinedNodeIdTypes>,
-    operation: impl FnOnce(&mut crate::PathTree<PredefinedNodeIdTypes>),
+fn assert_panics_unchanged<T: crate::PathTreeTypes>(
+    path_tree: &mut crate::PathTree<T>,
+    operation: impl FnOnce(&mut crate::PathTree<T>),
 ) {
     let snapshot = path_tree.clone();
     assert!(catch_unwind(AssertUnwindSafe(|| operation(path_tree))).is_err());
@@ -1059,6 +1059,46 @@ fn insert_subtree_panics_if_new_node_ids_are_not_unique() {
         let subtree = subtree.clone();
         assert_panics_unchanged(&mut path_tree, |path_tree| {
             drop(path_tree.insert_subtree(1, "b", subtree));
+        });
+    }
+}
+
+/// Violates the contract of `path_segment_to_owned()` for path segments that are
+/// not lowercase.
+#[derive(Debug, Clone)]
+struct LowercasePathSegmentTypes;
+
+impl crate::PathTreeTypes for LowercasePathSegmentTypes {
+    type NodeId = usize;
+    type NewNodeId = NewNodeId;
+    type PathSegmentOwned = String;
+    type PathSegment = str;
+    type InnerValue = ();
+    type LeafValue = ();
+
+    fn path_segment_to_owned(path_segment: &Self::PathSegment) -> Self::PathSegmentOwned {
+        path_segment.to_lowercase()
+    }
+}
+
+#[test]
+fn insert_child_node_panics_if_owned_path_segment_differs() {
+    let mut path_tree = crate::PathTree::<LowercasePathSegmentTypes>::new(
+        Default::default(),
+        crate::NodeValue::Inner(()),
+    );
+    let root_id = path_tree.root_node_id();
+    path_tree
+        .set_child(root_id, "foo", crate::NodeValue::Leaf(()))
+        .unwrap();
+
+    // Both an occupied and a vacant path segment after the conversion.
+    for path_segment in ["Foo", "Bar"] {
+        assert_panics_unchanged(&mut path_tree, |path_tree| {
+            let _ = path_tree.set_child(root_id, path_segment, crate::NodeValue::Leaf(()));
+        });
+        assert_panics_unchanged(&mut path_tree, |path_tree| {
+            let _ = path_tree.ensure_inner_node(&SlashPath(path_segment), || (), |()| None);
         });
     }
 }
