@@ -3,12 +3,14 @@
 
 use std::sync::Arc;
 
+use derive_more::{Eq, PartialEq};
+
 use crate::{PathTreeTypes, TreeNode};
 
 /// Half-edge to another node in the tree.
 ///
 /// Owns the path segment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HalfEdgeOwned<T: PathTreeTypes> {
     /// Path segment from the (implicit) source to the target node.
     pub path_segment: T::PathSegmentOwned,
@@ -17,26 +19,10 @@ pub struct HalfEdgeOwned<T: PathTreeTypes> {
     pub node_id: T::NodeId,
 }
 
-impl<T: PathTreeTypes> PartialEq for HalfEdgeOwned<T> {
-    fn eq(&self, other: &Self) -> bool {
-        let Self {
-            path_segment,
-            node_id,
-        } = self;
-        let Self {
-            node_id: other_node_id,
-            path_segment: other_path_segment,
-        } = other;
-        node_id.eq(other_node_id) && path_segment.eq(other_path_segment)
-    }
-}
-
-impl<T: PathTreeTypes> Eq for HalfEdgeOwned<T> {}
-
 /// Half-edge to another node in the tree.
 ///
 /// Borrows the path segment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HalfEdge<'a, T: PathTreeTypes> {
     /// Path segment from the (implicit) source to the target node.
     pub path_segment: &'a T::PathSegment,
@@ -44,22 +30,6 @@ pub struct HalfEdge<'a, T: PathTreeTypes> {
     /// The id of the target node.
     pub node_id: T::NodeId,
 }
-
-impl<T: PathTreeTypes> PartialEq for HalfEdge<'_, T> {
-    fn eq(&self, other: &Self) -> bool {
-        let Self {
-            path_segment,
-            node_id,
-        } = self;
-        let Self {
-            node_id: other_node_id,
-            path_segment: other_path_segment,
-        } = other;
-        node_id.eq(other_node_id) && path_segment.eq(other_path_segment)
-    }
-}
-
-impl<T: PathTreeTypes> Eq for HalfEdge<'_, T> {}
 
 /// Half-edge to another node in the tree.
 ///
