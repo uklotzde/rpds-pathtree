@@ -15,7 +15,6 @@ use crate::{
 };
 
 /// A lazy path implementation for testing.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SlashPath<'a>(&'a str);
 
 impl SlashPath<'_> {
@@ -38,22 +37,13 @@ fn slash_path() {
         vec![" ", "\t", "\n"],
         SlashPath(" /\t/\n").segments().collect::<Vec<_>>()
     );
-    assert_eq!(
-        vec!["foo", "bar"],
-        SlashPath("foo/bar").segments().collect::<Vec<_>>()
-    );
-    assert_eq!(
-        vec!["foo", "bar"],
-        SlashPath("/foo/bar").segments().collect::<Vec<_>>()
-    );
-    assert_eq!(
-        vec!["foo", "bar"],
-        SlashPath("foo/bar/").segments().collect::<Vec<_>>()
-    );
-    assert_eq!(
-        vec!["foo", "bar"],
-        SlashPath("//foo///bar").segments().collect::<Vec<_>>()
-    );
+    for path in ["foo/bar", "/foo/bar", "foo/bar/", "//foo///bar"] {
+        assert_eq!(
+            vec!["foo", "bar"],
+            SlashPath(path).segments().collect::<Vec<_>>(),
+            "{path}"
+        );
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -126,184 +116,87 @@ fn share_snapshot_between_threads() {
 #[test]
 fn single_leaf_node() {
     let mut path_tree = PathTree::new_with_ptr_kind(Default::default(), NodeValue::Leaf(23));
+    assert_nodes(&path_tree, &[("/", NodeValue::Leaf(23))]);
 
-    assert_eq!(1, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert_eq!(Some(&23), path_tree.root_node().value().leaf());
-
-    // Update the root (leaf) node.
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath::ROOT,
-                NodeValue::Leaf(42),
-                Default::default,
-                |_| None
-            )
-            .is_ok()
-    );
-    // Replacing a leaf node with an inner node should succeed.
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath::ROOT,
-                NodeValue::Inner(-1),
-                Default::default,
-                |_| None
-            )
-            .is_ok()
-    );
-    // Restore the root (leaf) node.
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath::ROOT,
-                NodeValue::Leaf(42),
-                Default::default,
-                |_| None
-            )
-            .is_ok()
-    );
-
-    assert_eq!(1, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert_eq!(Some(&42), path_tree.root_node().value().leaf());
+    // Update the root node, which could be replaced by both leaf and inner nodes.
+    for value in [
+        NodeValue::Leaf(42),
+        NodeValue::Inner(-1),
+        NodeValue::Leaf(42),
+    ] {
+        insert_or_update(&mut path_tree, "/", value, 0).unwrap();
+        assert_nodes(&path_tree, &[("/", value)]);
+    }
 
     // Inserting a new leaf node with its parent should fail
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath("/foo/bar"),
-                NodeValue::Leaf(1),
-                || -2, // Creates the parent node "/foo" with value -2
-                |_| None
-            )
-            .is_err()
-    );
+    insert_or_update(&mut path_tree, "/foo/bar", NodeValue::Leaf(1), -2).unwrap_err();
     // Replacing the leaf node with a new inner node should succeed
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath("/foo/bar"),
-                NodeValue::Leaf(1),
-                || -2, // Creates the parent node "/foo" with value -2
-                |&leaf_value| leaf_value.try_into().ok()
-            )
-            .is_ok()
-    );
-
-    assert_eq!(3, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert_eq!(Some(&42), path_tree.root_node().value().inner());
-    assert_eq!(
-        Some(&-2),
-        find_node(&path_tree, "/foo").unwrap().value().inner()
-    );
-    assert_eq!(
-        Some(&1),
-        find_node(&path_tree, "/foo/bar").unwrap().value().leaf()
+    path_tree
+        .insert_or_update_node_value(
+            &SlashPath("/foo/bar"),
+            NodeValue::Leaf(1),
+            || -2, // Creates the parent node "/foo" with value -2
+            |&leaf_value| leaf_value.try_into().ok(),
+        )
+        .unwrap();
+    assert_nodes(
+        &path_tree,
+        &[
+            ("/", NodeValue::Inner(42)),
+            ("/foo", NodeValue::Inner(-2)),
+            ("/foo/bar", NodeValue::Leaf(1)),
+        ],
     );
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "sequential test scenario")]
 fn multiple_nodes() {
     let mut path_tree = PathTree::new_with_ptr_kind(Default::default(), NodeValue::Inner(-23));
-
-    assert_eq!(1, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert_eq!(Some(&-23), path_tree.root_node().value().inner());
+    assert_nodes(&path_tree, &[("/", NodeValue::Inner(-23))]);
 
     // Insert a new leaf node with its parent
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath("/foo/bar"),
-                NodeValue::Leaf(1),
-                || -2, // Creates the parent node "/foo" with value -2
-                |_| None
-            )
-            .is_ok()
-    );
-
-    assert_eq!(3, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert_eq!(Some(&-23), path_tree.root_node().value().inner());
-    assert_eq!(
-        Some(&-2),
-        find_node(&path_tree, "/foo").unwrap().value().inner()
-    );
-    assert_eq!(
-        Some(&1),
-        find_node(&path_tree, "/foo/bar").unwrap().value().leaf()
+    insert_or_update(&mut path_tree, "/foo/bar", NodeValue::Leaf(1), -2).unwrap();
+    assert_nodes(
+        &path_tree,
+        &[
+            ("/", NodeValue::Inner(-23)),
+            ("/foo", NodeValue::Inner(-2)),
+            ("/foo/bar", NodeValue::Leaf(1)),
+        ],
     );
     assert!(find_node(&path_tree, "/bar").is_none());
     assert!(find_node(&path_tree, "/foo/bar/baz").is_none());
 
     // Update the root (inner) node.
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath::ROOT,
-                NodeValue::Inner(-42),
-                Default::default,
-                |_| None
-            )
-            .is_ok()
-    );
-
-    assert_eq!(3, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert_eq!(Some(&-42), path_tree.root_node().value().inner());
-    assert_eq!(
-        Some(&-2),
-        find_node(&path_tree, "/foo").unwrap().value().inner()
-    );
-    assert_eq!(
-        Some(&1),
-        find_node(&path_tree, "/foo/bar").unwrap().value().leaf()
+    insert_or_update(&mut path_tree, "/", NodeValue::Inner(-42), 0).unwrap();
+    assert_nodes(
+        &path_tree,
+        &[
+            ("/", NodeValue::Inner(-42)),
+            ("/foo", NodeValue::Inner(-2)),
+            ("/foo/bar", NodeValue::Leaf(1)),
+        ],
     );
 
     // Inserting a new leaf node below a leaf node should fail.
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath("/foo/bar/baz"),
-                NodeValue::Leaf(3),
-                || 0,
-                |_| None
-            )
-            .is_err()
-    );
+    insert_or_update(&mut path_tree, "/foo/bar/baz", NodeValue::Leaf(3), 0).unwrap_err();
     // Replacing the leaf node with a new inner node should succeed.
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath("/foo/bar/baz"),
-                NodeValue::Leaf(3),
-                || 0,
-                |&leaf_value| leaf_value.try_into().ok().map(|v: isize| -v)
-            )
-            .is_ok()
-    );
-
-    assert_eq!(4, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert_eq!(Some(&-42), path_tree.root_node().value().inner());
-    assert_eq!(
-        Some(&-2),
-        find_node(&path_tree, "/foo").unwrap().value().inner()
-    );
-    assert_eq!(
-        Some(&-1),
-        find_node(&path_tree, "/foo/bar").unwrap().value().inner()
-    );
-    assert_eq!(
-        Some(&3),
-        find_node(&path_tree, "/foo/bar/baz")
-            .unwrap()
-            .value()
-            .leaf()
+    path_tree
+        .insert_or_update_node_value(
+            &SlashPath("/foo/bar/baz"),
+            NodeValue::Leaf(3),
+            || 0,
+            |&leaf_value| leaf_value.try_into().ok().map(|v: isize| -v),
+        )
+        .unwrap();
+    assert_nodes(
+        &path_tree,
+        &[
+            ("/", NodeValue::Inner(-42)),
+            ("/foo", NodeValue::Inner(-2)),
+            ("/foo/bar", NodeValue::Inner(-1)),
+            ("/foo/bar/baz", NodeValue::Leaf(3)),
+        ],
     );
 
     for (path, path_segment, descendant_nodes_count) in [
@@ -314,17 +207,17 @@ fn multiple_nodes() {
         // Remove the subtree.
         let mut path_tree = path_tree.clone();
         assert_eq!(4, path_tree.nodes_count().get(), "{path}");
-        let node = find_node(&path_tree, path).unwrap();
+        let node_id = find_node_id(&path_tree, path);
         assert_eq!(
             descendant_nodes_count,
-            path_tree.descendant_nodes(node.id()).count(),
+            path_tree.descendant_nodes(node_id).count(),
             "{path}"
         );
         let SubtreeRemoved {
             parent_node_id: _,
             child_path_segment,
             removed_subtree,
-        } = path_tree.remove_subtree(node.id()).unwrap();
+        } = path_tree.remove_subtree(node_id).unwrap();
         assert_eq!(path_segment, child_path_segment.as_ref(), "{path}");
         let removed_nodes_count = 1 + descendant_nodes_count;
         assert_eq!(
@@ -348,32 +241,13 @@ fn multiple_nodes() {
     }
 
     // Transforming an inner node with children into a leaf node should fail.
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath::ROOT,
-                NodeValue::Leaf(11),
-                Default::default,
-                |_| None
-            )
-            .is_err()
-    );
+    insert_or_update(&mut path_tree, "/", NodeValue::Leaf(11), 0).unwrap_err();
     let root_node_id = path_tree.root_node_id();
     path_tree.retain_nodes(|node| node.id() == root_node_id);
-    assert_eq!(1, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
+    assert_nodes(&path_tree, &[("/", NodeValue::Inner(-42))]);
     // Transforming an inner node without children into a leaf node should succeed.
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath::ROOT,
-                NodeValue::Leaf(11),
-                Default::default,
-                |_| None
-            )
-            .is_ok()
-    );
-    assert_eq!(Some(&11), path_tree.root_node().value().leaf());
+    insert_or_update(&mut path_tree, "/", NodeValue::Leaf(11), 0).unwrap();
+    assert_nodes(&path_tree, &[("/", NodeValue::Leaf(11))]);
 }
 
 /// Verifies the outcome of resolving a path.
@@ -430,7 +304,6 @@ fn resolve_node_path() {
 }
 
 /// Another root path type.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SegmentsPath(Vec<&'static str>);
 
 impl SegmentedPath<str> for SegmentsPath {
@@ -521,75 +394,39 @@ fn resolve_relative_node_path() {
 
 #[test]
 fn set_value() {
-    let mut path_tree = PathTree::new_with_ptr_kind(Default::default(), NodeValue::Inner(-23));
-
-    assert_eq!(1, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert_eq!(Some(&-23), path_tree.root_node().value().inner());
-
-    // Insert a new leaf node with its parent
-    assert!(
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath("/foo/bar"),
-                NodeValue::Leaf(1),
-                || -2, // Creates the parent node "/foo" with value -2
-                |_| None
-            )
-            .is_ok()
-    );
-
-    assert_eq!(3, path_tree.nodes_count().get());
-    assert_all_nodes_reachable(&path_tree);
-    assert!(find_node(&path_tree, "/foo/bar/baz").is_none());
-
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar"]);
     let inner_node_id = find_node_id(&path_tree, "/foo");
     let leaf_node_id = find_node_id(&path_tree, "/foo/bar");
 
     // Update the leaf node value.
-    assert_eq!(Some(&1), leaf_value(&path_tree, leaf_node_id));
-    assert!(
-        path_tree
-            .set_value(leaf_node_id, NodeValue::Leaf(2))
-            .is_ok()
-    );
+    path_tree
+        .set_value(leaf_node_id, NodeValue::Leaf(2))
+        .unwrap();
     assert_eq!(Some(&2), leaf_value(&path_tree, leaf_node_id));
 
     // Update the inner node value.
-    assert_eq!(Some(&-2), inner_value(&path_tree, inner_node_id));
-    assert!(
-        path_tree
-            .set_value(inner_node_id, NodeValue::Inner(-3))
-            .is_ok()
-    );
+    path_tree
+        .set_value(inner_node_id, NodeValue::Inner(-3))
+        .unwrap();
     assert_eq!(Some(&-3), inner_value(&path_tree, inner_node_id));
 
     // Transform the leaf node into an inner node by updating its value.
-    assert_eq!(Some(&2), leaf_value(&path_tree, leaf_node_id));
-    assert!(
-        path_tree
-            .set_value(leaf_node_id, NodeValue::Inner(-4))
-            .is_ok()
-    );
+    path_tree
+        .set_value(leaf_node_id, NodeValue::Inner(-4))
+        .unwrap();
     assert_eq!(Some(&-4), inner_value(&path_tree, leaf_node_id));
 
     // Transforming an inner node with children into a leaf node should fail.
-    assert!(
-        path_tree
-            .set_value(inner_node_id, NodeValue::Leaf(4))
-            .is_err()
-    );
-
-    // Delete child of inner node.
-    path_tree.remove_subtree(leaf_node_id).unwrap();
+    path_tree
+        .set_value(inner_node_id, NodeValue::Leaf(4))
+        .unwrap_err();
+    assert_eq!(Some(&-3), inner_value(&path_tree, inner_node_id));
 
     // Transforming an inner node without children into a leaf node should succeed.
-    assert_ne!(Some(&-4), inner_value(&path_tree, inner_node_id));
-    assert!(
-        path_tree
-            .set_value(inner_node_id, NodeValue::Leaf(4))
-            .is_ok()
-    );
+    path_tree.remove_subtree(leaf_node_id).unwrap();
+    path_tree
+        .set_value(inner_node_id, NodeValue::Leaf(4))
+        .unwrap();
     assert_eq!(Some(&4), leaf_value(&path_tree, inner_node_id));
 }
 
@@ -872,16 +709,19 @@ fn move_node_fails() {
 fn new_tree_with_leaf_nodes(leaf_paths: &[&str]) -> PathTree {
     let mut path_tree = PathTree::new_with_ptr_kind(Default::default(), NodeValue::Inner(-1));
     for (leaf_value, leaf_path) in leaf_paths.iter().enumerate() {
-        path_tree
-            .insert_or_update_node_value(
-                &SlashPath(leaf_path),
-                NodeValue::Leaf(leaf_value),
-                || -1,
-                |_| None,
-            )
-            .unwrap();
+        insert_or_update(&mut path_tree, leaf_path, NodeValue::Leaf(leaf_value), -1).unwrap();
     }
     path_tree
+}
+
+/// Inserts or updates a node while rejecting leaf nodes along the path.
+fn insert_or_update(
+    path_tree: &mut PathTree,
+    path: &str,
+    value: NodeValue,
+    new_inner_value: isize,
+) -> Result<InsertedOrUpdated<usize>, SetChildError<PathTreeTypes>> {
+    path_tree.insert_or_update_node_value(&SlashPath(path), value, || new_inner_value, |_| None)
 }
 
 fn find_node<'a>(
@@ -909,6 +749,18 @@ fn assert_all_nodes_reachable(path_tree: &PathTree) {
         path_tree.nodes_count().get(),
         1 + path_tree.descendant_nodes(path_tree.root_node_id()).count()
     );
+}
+
+/// Verifies the paths and values of all nodes in the tree.
+#[track_caller]
+fn assert_nodes(path_tree: &PathTree, expected_nodes: &[(&str, NodeValue)]) {
+    assert_eq!(expected_nodes.len(), path_tree.nodes_count().get());
+    assert_all_nodes_reachable(path_tree);
+    for (path, expected_value) in expected_nodes {
+        let value = find_node(path_tree, path).unwrap().value();
+        assert_eq!(expected_value.inner(), value.inner().copied(), "{path}");
+        assert_eq!(expected_value.leaf(), value.leaf().copied(), "{path}");
+    }
 }
 
 /// Verifies that the tree contains exactly the same nodes as the snapshot.
@@ -1231,11 +1083,8 @@ fn count_descendants_of_deep_tree() {
     const DEPTH: usize = 100_000;
     let path_tree = new_tree_with_leaf_nodes(&[&"/x".repeat(DEPTH)]);
 
-    assert_eq!(
-        DEPTH,
-        path_tree.descendant_nodes(path_tree.root_node_id()).count()
-    );
     assert_eq!(1 + DEPTH, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
 }
 
 #[test]
@@ -1301,14 +1150,7 @@ fn modifying_tree_does_not_affect_snapshots() {
     let foo = SharedPointer::clone(find_node(&path_tree, "/foo").unwrap());
 
     // Add, rename, graft, and remove children of "/foo".
-    path_tree
-        .insert_or_update_node_value(
-            &SlashPath("/foo/new/leaf"),
-            NodeValue::Leaf(1),
-            || -1,
-            |_| None,
-        )
-        .unwrap();
+    insert_or_update(&mut path_tree, "/foo/new/leaf", NodeValue::Leaf(1), -1).unwrap();
     let bar_id = find_node_id(&path_tree, "/foo/bar");
     path_tree.move_node(bar_id, foo.id(), "bar2").unwrap();
     path_tree.set_value(bar_id, NodeValue::Leaf(2)).unwrap();
