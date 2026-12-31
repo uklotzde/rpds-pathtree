@@ -526,14 +526,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
                 });
             };
             // Replace leaf node with empty inner node
-            let inner_node = TreeNode {
-                id: node_id,
-                parent: node.parent.clone(),
-                content: NodeContent::Inner(InnerNode::new(inner_value)),
-            };
-            log::debug!("Replacing leaf node {node:?} with inner node {inner_node:?}");
-            self.nodes
-                .insert_mut(node_id, SharedPointer::new(inner_node));
+            self.replace_node_content(node_id, NodeContent::Inner(InnerNode::new(inner_value)));
         }
         // Add new, empty inner nodes for the remaining path segments.
         for path_segment in path_segments {
@@ -629,13 +622,10 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         node_id: T::NodeId,
         new_value: NodeValueOf<T>,
     ) -> Result<InsertedOrUpdated<T::NodeId>, SetChildError<T>> {
-        match self.set_value(node_id, new_value) {
-            Ok(()) => Ok(InsertedOrUpdated::Updated(node_id)),
-            Err(SetValueError::ValueTypeMismatch { value }) => {
-                Err(SetChildError::ValueTypeMismatch { value })
-            }
-            Err(SetValueError::NodeNotFound { value: _ }) => unreachable!("node exists"),
-        }
+        let new_content = try_clone_content_with_value(&self.get_node(node_id).content, new_value)
+            .map_err(|value| SetChildError::ValueTypeMismatch { value })?;
+        self.replace_node_content(node_id, new_content);
+        Ok(InsertedOrUpdated::Updated(node_id))
     }
 
     /// Set the value of an existing node.
@@ -652,14 +642,29 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         let Some(node) = self.lookup_node(node_id) else {
             return Err(SetValueError::NodeNotFound { value: new_value });
         };
-        let new_node = SharedPointer::new(TreeNode {
+        let new_content = try_clone_content_with_value(&node.content, new_value)
+            .map_err(|value| SetValueError::ValueTypeMismatch { value })?;
+        self.replace_node_content(node_id, new_content);
+        Ok(())
+    }
+
+    /// Replace the content of an existing node.
+    ///
+    /// Creates a new version of the node, i.e. nodes that are referenced from
+    /// elsewhere never change.
+    fn replace_node_content(&mut self, node_id: T::NodeId, new_content: NodeContent<T, P>) {
+        let node = self.get_node(node_id);
+        let new_node = TreeNode {
             id: node_id,
             parent: node.parent.clone(),
-            content: try_clone_content_with_value(&node.content, new_value)?,
-        });
-        log::debug!("Updating node value: {node:?} -> {new_node:?}");
-        self.nodes.insert_mut(node_id, new_node);
-        Ok(())
+            content: new_content,
+        };
+        log::debug!(
+            "Replacing value of node {node_id}: {old_value:?} -> {new_value:?}",
+            old_value = node.value(),
+            new_value = new_node.value()
+        );
+        self.nodes.insert_mut(node_id, SharedPointer::new(new_node));
     }
 
     /// Create a new node and add it as a child to its parent node.
@@ -785,7 +790,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     /// Returns the removed subtree or `None` if unchanged.
     /// The node ids in the removed subtree remain unchanged.
     pub fn remove_subtree(&mut self, node_id: T::NodeId) -> Option<SubtreeRemoved<T, P>> {
-        let node = SharedPointer::clone(self.lookup_node(node_id)?);
+        let mut node = SharedPointer::clone(self.lookup_node(node_id)?);
         // The root node has no parent and cannot be removed.
         let ParentLink {
             path_segment: child_path_segment,
@@ -813,10 +818,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         update_children(&mut self.nodes, parent_node_id, |children| {
             children.remove_mut(child_path_segment.borrow());
         });
-        let mut subtree_root_node =
-            SharedPointer::try_unwrap(node).unwrap_or_else(|node| TreeNode::clone(&node));
-        subtree_root_node.parent = None;
-        subtree_nodes.insert_mut(node_id, SharedPointer::new(subtree_root_node));
+        SharedPointer::make_mut(&mut node).parent = None;
+        subtree_nodes.insert_mut(node_id, node);
         let removed_subtree = Self {
             root_node_id: node_id,
             nodes: subtree_nodes,
@@ -888,8 +891,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
                 (*node_id, new_node_id)
             })
             .collect::<std::collections::HashMap<_, _>>();
-        let map_node_id =
-            |node_id: T::NodeId| new_node_ids.get(&node_id).copied().unwrap_or(node_id);
+        // All ids that are referenced by nodes of the subtree belong to the subtree.
+        let map_node_id = |node_id: T::NodeId| new_node_ids[&node_id];
         for node in nodes.values() {
             let node = node.clone_with_node_ids(map_node_id);
             self.nodes.insert_mut(node.id, SharedPointer::new(node));
@@ -999,12 +1002,12 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
 /// An inner value could only be replaced by a leaf value, if the
 /// node does not have any children.
 ///
-/// Fails if the type of the new value is incompatible with the
-/// current value type of the node, depending on its children.
+/// Returns the new value as an error if its type is incompatible with
+/// the current value type of the node, depending on its children.
 fn try_clone_content_with_value<T: PathTreeTypes, P: SharedPointerKind>(
     content: &NodeContent<T, P>,
     new_value: NodeValueOf<T>,
-) -> Result<NodeContent<T, P>, SetValueError<T>> {
+) -> Result<NodeContent<T, P>, NodeValueOf<T>> {
     match (content, new_value) {
         // Remains an inner node with the current children and the new value.
         (NodeContent::Inner(InnerNode { children, value: _ }), NodeValue::Inner(value)) => {
@@ -1016,7 +1019,7 @@ fn try_clone_content_with_value<T: PathTreeTypes, P: SharedPointerKind>(
         (NodeContent::Inner(InnerNode { children, value: _ }), value @ NodeValue::Leaf(_))
             if !children.is_empty() =>
         {
-            Err(SetValueError::ValueTypeMismatch { value })
+            Err(value)
         }
         (NodeContent::Inner(_) | NodeContent::Leaf(_), value) => {
             Ok(NodeContent::from_value_without_children(value))
@@ -1040,5 +1043,8 @@ fn update_children<T: PathTreeTypes, P: SharedPointerKind>(
         unreachable!("parent node is an inner node");
     };
     update(children);
-    log::debug!("Updated parent node {parent_node:?}");
+    log::debug!(
+        "Updated parent node {parent_node_id} with {children_count} children",
+        children_count = children.size()
+    );
 }

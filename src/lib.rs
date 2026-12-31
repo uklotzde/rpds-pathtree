@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Immutable, path-addressable tree data structure.
-
+//!
 //! Trees are generic over the kind of reference-counting pointer, adopting the strategy
 //! of the [`rpds`] crate. By default they use [`Rc`](std::rc::Rc) and are confined to a
 //! single thread. The feature `"sync"` adds `PathTreeSync` that uses atomic reference

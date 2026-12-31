@@ -102,12 +102,12 @@ impl<T: PathTreeTypes, P: SharedPointerKind> TreeNode<T, P> {
     /// The number of children is available in constant time, i.e. O(1).
     pub fn children(&self) -> impl ExactSizeIterator<Item = (&T::PathSegment, T::NodeId)> {
         match &self.content {
-            NodeContent::Inner(InnerNode { children, value: _ }) => itertools::Either::Left(
+            NodeContent::Inner(InnerNode { children, value: _ }) => either::Either::Left(
                 children
                     .iter()
                     .map(|(path_segment, node_id)| (path_segment.borrow(), *node_id)),
             ),
-            NodeContent::Leaf(_) => itertools::Either::Right(std::iter::empty()),
+            NodeContent::Leaf(_) => either::Either::Right(std::iter::empty()),
         }
     }
 
