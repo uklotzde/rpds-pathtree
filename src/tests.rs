@@ -123,7 +123,10 @@ fn single_leaf_node() {
     let mut path_tree = PathTree::new(Default::default(), NodeValue::Leaf(23));
 
     assert_eq!(1, path_tree.nodes_count().get());
-    assert_eq!(0, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        0,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&23), path_tree.root_node().node.leaf_value());
 
     // Update the root (leaf) node.
@@ -161,7 +164,10 @@ fn single_leaf_node() {
     );
 
     assert_eq!(1, path_tree.nodes_count().get());
-    assert_eq!(0, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        0,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&42), path_tree.root_node().node.leaf_value());
 
     // Inserting a new leaf node with its parent should fail
@@ -188,7 +194,10 @@ fn single_leaf_node() {
     );
 
     assert_eq!(3, path_tree.nodes_count().get());
-    assert_eq!(2, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        2,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&42), path_tree.root_node().node.inner_value());
     assert_eq!(
         Some(&-2),
@@ -206,7 +215,10 @@ fn multiple_nodes() {
     let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-23));
 
     assert_eq!(1, path_tree.nodes_count().get());
-    assert_eq!(0, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        0,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&-23), path_tree.root_node().node.inner_value());
 
     // Insert a new leaf node with its parent
@@ -222,7 +234,10 @@ fn multiple_nodes() {
     );
 
     assert_eq!(3, path_tree.nodes_count().get());
-    assert_eq!(2, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        2,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&-23), path_tree.root_node().node.inner_value());
     assert_eq!(
         Some(&-2),
@@ -248,7 +263,10 @@ fn multiple_nodes() {
     );
 
     assert_eq!(3, path_tree.nodes_count().get());
-    assert_eq!(2, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        2,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&-42), path_tree.root_node().node.inner_value());
     assert_eq!(
         Some(&-2),
@@ -283,7 +301,10 @@ fn multiple_nodes() {
     );
 
     assert_eq!(4, path_tree.nodes_count().get());
-    assert_eq!(3, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        3,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&-42), path_tree.root_node().node.inner_value());
     assert_eq!(
         Some(&-2),
@@ -315,14 +336,14 @@ fn multiple_nodes() {
         let node = find_node(&path_tree, path).unwrap();
         assert_eq!(
             descendant_nodes_count,
-            path_tree.descendant_nodes_count(node),
+            path_tree.descendant_nodes_count(node.id),
             "{path}"
         );
         let SubtreeRemoved {
             parent_node: _,
             child_path_segment,
             removed_subtree,
-        } = path_tree.remove_subtree_by_id(node.id).unwrap();
+        } = path_tree.remove_subtree(node.id).unwrap();
         assert_eq!(path_segment, child_path_segment.as_ref(), "{path}");
         let removed_nodes_count = 1 + descendant_nodes_count;
         assert_eq!(
@@ -341,11 +362,7 @@ fn multiple_nodes() {
         // The root node cannot be removed.
         let mut path_tree = path_tree.clone();
         assert_eq!(4, path_tree.nodes_count().get());
-        assert!(
-            path_tree
-                .remove_subtree_by_id(path_tree.root_node_id())
-                .is_none()
-        );
+        assert!(path_tree.remove_subtree(path_tree.root_node_id()).is_none());
         assert_eq!(4, path_tree.nodes_count().get());
     }
 
@@ -363,7 +380,10 @@ fn multiple_nodes() {
     let root_node_id = path_tree.root_node_id();
     path_tree.retain_nodes(|node| node.id == root_node_id);
     assert_eq!(1, path_tree.nodes_count().get());
-    assert_eq!(0, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        0,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     // Transforming an inner node without children into a leaf node should succeed.
     assert!(
         path_tree
@@ -555,7 +575,7 @@ fn resolve_relative_node_path() {
     // An empty path resolves to the start node itself.
     for start_node in [&root, &one, &two, &three, &four] {
         let resolved = path_tree
-            .resolve_relative_node_path(start_node, &[][..], MatchNodePath::Full)
+            .resolve_relative_node_path(start_node.id, &[][..], MatchNodePath::Full)
             .unwrap();
         assert!(Arc::ptr_eq(start_node, resolved.node));
         assert_eq!(
@@ -568,7 +588,7 @@ fn resolve_relative_node_path() {
 
     // Starting at the root node is equivalent to resolve_node_path().
     let resolved = path_tree
-        .resolve_relative_node_path(&root, &["one", "two", "three"][..], MatchNodePath::Full)
+        .resolve_relative_node_path(root.id, &["one", "two", "three"][..], MatchNodePath::Full)
         .unwrap();
     assert!(Arc::ptr_eq(&three, resolved.node));
     assert_eq!(
@@ -584,7 +604,7 @@ fn resolve_relative_node_path() {
 
     // Matched segments are counted from the start node.
     let resolved = path_tree
-        .resolve_relative_node_path(&one, &["two", "three"][..], MatchNodePath::Full)
+        .resolve_relative_node_path(one.id, &["two", "three"][..], MatchNodePath::Full)
         .unwrap();
     assert!(Arc::ptr_eq(&three, resolved.node));
     assert_eq!(
@@ -594,7 +614,7 @@ fn resolve_relative_node_path() {
         resolved.matched_path
     );
     let resolved = path_tree
-        .resolve_relative_node_path(&one, &["four"][..], MatchNodePath::PartialOrFull)
+        .resolve_relative_node_path(one.id, &["four"][..], MatchNodePath::PartialOrFull)
         .unwrap();
     assert!(Arc::ptr_eq(&four, resolved.node));
     assert_eq!(
@@ -607,23 +627,23 @@ fn resolve_relative_node_path() {
     // Segments are only resolved downwards, never from the root.
     assert!(
         path_tree
-            .resolve_relative_node_path(&two, &["one"][..], MatchNodePath::PartialOrFull)
+            .resolve_relative_node_path(two.id, &["one"][..], MatchNodePath::PartialOrFull)
             .is_none()
     );
     assert!(
         path_tree
-            .resolve_relative_node_path(&one, &["one", "two"][..], MatchNodePath::Full)
+            .resolve_relative_node_path(one.id, &["one", "two"][..], MatchNodePath::Full)
             .is_none()
     );
 
     // Segment mismatch.
     assert!(
         path_tree
-            .resolve_relative_node_path(&one, &["two", "foo"][..], MatchNodePath::Full)
+            .resolve_relative_node_path(one.id, &["two", "foo"][..], MatchNodePath::Full)
             .is_none()
     );
     let resolved = path_tree
-        .resolve_relative_node_path(&one, &["two", "foo"][..], MatchNodePath::PartialOrFull)
+        .resolve_relative_node_path(one.id, &["two", "foo"][..], MatchNodePath::PartialOrFull)
         .unwrap();
     assert!(Arc::ptr_eq(&two, resolved.node));
     assert_eq!(
@@ -635,23 +655,23 @@ fn resolve_relative_node_path() {
     // A partial match requires at least one matched segment.
     assert!(
         path_tree
-            .resolve_relative_node_path(&one, &["foo"][..], MatchNodePath::PartialOrFull)
+            .resolve_relative_node_path(one.id, &["foo"][..], MatchNodePath::PartialOrFull)
             .is_none()
     );
 
     // Path continues beyond a leaf node.
     assert!(
         path_tree
-            .resolve_relative_node_path(&four, &["foo"][..], MatchNodePath::PartialOrFull)
+            .resolve_relative_node_path(four.id, &["foo"][..], MatchNodePath::PartialOrFull)
             .is_none()
     );
     assert!(
         path_tree
-            .resolve_relative_node_path(&two, &["three", "foo"][..], MatchNodePath::Full)
+            .resolve_relative_node_path(two.id, &["three", "foo"][..], MatchNodePath::Full)
             .is_none()
     );
     let resolved = path_tree
-        .resolve_relative_node_path(&two, &["three", "foo"][..], MatchNodePath::PartialOrFull)
+        .resolve_relative_node_path(two.id, &["three", "foo"][..], MatchNodePath::PartialOrFull)
         .unwrap();
     assert!(Arc::ptr_eq(&three, resolved.node));
     assert_eq!(
@@ -667,7 +687,10 @@ fn update_node_value() {
     let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-23));
 
     assert_eq!(1, path_tree.nodes_count().get());
-    assert_eq!(0, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        0,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&-23), path_tree.root_node().node.inner_value());
 
     // Insert a new leaf node with its parent
@@ -683,7 +706,10 @@ fn update_node_value() {
     );
 
     assert_eq!(3, path_tree.nodes_count().get());
-    assert_eq!(2, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        2,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert!(find_node(&path_tree, "/foo/bar/baz").is_none());
 
     let inner_node_id = find_node(&path_tree, "/foo").unwrap().id;
@@ -693,10 +719,7 @@ fn update_node_value() {
     assert_eq!(Some(&1), leaf_value(&path_tree, leaf_node_id));
     assert!(
         path_tree
-            .update_node_value(
-                &Arc::clone(path_tree.lookup_node(leaf_node_id).unwrap()),
-                NodeValue::Leaf(2),
-            )
+            .update_node_value(leaf_node_id, NodeValue::Leaf(2),)
             .is_ok()
     );
     assert_eq!(Some(&2), leaf_value(&path_tree, leaf_node_id));
@@ -705,10 +728,7 @@ fn update_node_value() {
     assert_eq!(Some(&-2), inner_value(&path_tree, inner_node_id));
     assert!(
         path_tree
-            .update_node_value(
-                &Arc::clone(path_tree.lookup_node(inner_node_id).unwrap()),
-                NodeValue::Inner(-3),
-            )
+            .update_node_value(inner_node_id, NodeValue::Inner(-3),)
             .is_ok()
     );
     assert_eq!(Some(&-3), inner_value(&path_tree, inner_node_id));
@@ -717,10 +737,7 @@ fn update_node_value() {
     assert_eq!(Some(&2), leaf_value(&path_tree, leaf_node_id));
     assert!(
         path_tree
-            .update_node_value(
-                &Arc::clone(path_tree.lookup_node(leaf_node_id).unwrap()),
-                NodeValue::Inner(-4),
-            )
+            .update_node_value(leaf_node_id, NodeValue::Inner(-4),)
             .is_ok()
     );
     assert_eq!(Some(&-4), inner_value(&path_tree, leaf_node_id));
@@ -728,24 +745,18 @@ fn update_node_value() {
     // Transforming an inner node with children into a leaf node should fail.
     assert!(
         path_tree
-            .update_node_value(
-                &Arc::clone(path_tree.lookup_node(inner_node_id).unwrap()),
-                NodeValue::Leaf(4),
-            )
+            .update_node_value(inner_node_id, NodeValue::Leaf(4),)
             .is_err()
     );
 
     // Delete child of inner node.
-    path_tree.remove_subtree_by_id(leaf_node_id).unwrap();
+    path_tree.remove_subtree(leaf_node_id).unwrap();
 
     // Transforming an inner node without children into a leaf node should succeed.
     assert_ne!(Some(&-4), inner_value(&path_tree, inner_node_id));
     assert!(
         path_tree
-            .update_node_value(
-                &Arc::clone(path_tree.lookup_node(inner_node_id).unwrap()),
-                NodeValue::Leaf(4),
-            )
+            .update_node_value(inner_node_id, NodeValue::Leaf(4),)
             .is_ok()
     );
     assert_eq!(Some(&4), leaf_value(&path_tree, inner_node_id));
@@ -756,7 +767,10 @@ fn insert_or_update_child_node_value_leaf() {
     let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-23));
 
     assert_eq!(1, path_tree.nodes_count().get());
-    assert_eq!(0, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        0,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&-23), path_tree.root_node().node.inner_value());
 
     assert!(
@@ -788,7 +802,7 @@ fn insert_or_update_child_node_value_leaf() {
     // Update the value and rename the leaf node.
     let parent_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
     let NodeInsertedOrUpdated { node: _, parent } = path_tree
-        .insert_or_update_child_node_value(&parent_node, "bar2", Some("bar"), NodeValue::Leaf(4))
+        .insert_or_update_child_node_value(parent_node.id, "bar2", Some("bar"), NodeValue::Leaf(4))
         .unwrap();
     assert_eq!(4, path_tree.nodes_count().get());
     assert_eq!(Some(&4), leaf_value(&path_tree, leaf_node_id));
@@ -799,7 +813,7 @@ fn insert_or_update_child_node_value_leaf() {
     let replaced_node_id = find_node(&path_tree, "/foo/baz").unwrap().id;
     let parent_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
     let NodeInsertedOrUpdated { node: _, parent } = path_tree
-        .insert_or_update_child_node_value(&parent_node, "baz", Some("bar2"), NodeValue::Leaf(5))
+        .insert_or_update_child_node_value(parent_node.id, "baz", Some("bar2"), NodeValue::Leaf(5))
         .unwrap();
     assert_eq!(3, path_tree.nodes_count().get());
     assert_eq!(Some(&5), leaf_value(&path_tree, leaf_node_id));
@@ -816,7 +830,10 @@ fn insert_or_update_child_node_value_inner() {
     let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-23));
 
     assert_eq!(1, path_tree.nodes_count().get());
-    assert_eq!(0, path_tree.descendant_nodes_count(path_tree.root_node()));
+    assert_eq!(
+        0,
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
+    );
     assert_eq!(Some(&-23), path_tree.root_node().node.inner_value());
 
     assert!(
@@ -863,7 +880,7 @@ fn insert_or_update_child_node_value_inner() {
     let parent_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
     let NodeInsertedOrUpdated { node: _, parent } = path_tree
         .insert_or_update_child_node_value(
-            &parent_node,
+            parent_node.id,
             "inner2",
             Some("inner"),
             NodeValue::Inner(-4),
@@ -879,7 +896,7 @@ fn insert_or_update_child_node_value_inner() {
     let parent_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
     let NodeInsertedOrUpdated { node: _, parent } = path_tree
         .insert_or_update_child_node_value(
-            &parent_node,
+            parent_node.id,
             "bar",
             Some("inner2"),
             NodeValue::Inner(-5),
@@ -930,7 +947,7 @@ fn leaf_value(path_tree: &PathTree, node_id: usize) -> Option<&usize> {
 fn assert_all_nodes_reachable(path_tree: &PathTree) {
     assert_eq!(
         path_tree.nodes_count().get(),
-        1 + path_tree.descendant_nodes_count(path_tree.root_node())
+        1 + path_tree.descendant_nodes_count(path_tree.root_node_id())
     );
 }
 
@@ -941,7 +958,7 @@ fn insert_subtree() {
     let root_node = Arc::clone(path_tree.root_node());
 
     let inserted = path_tree
-        .insert_or_replace_subtree(&root_node, "foo", None, subtree)
+        .insert_or_replace_subtree(root_node.id, "foo", None, subtree)
         .unwrap();
 
     assert_eq!(
@@ -964,7 +981,7 @@ fn replace_leaf_node_with_subtree() {
     let replaced_node_id = find_node(&path_tree, "/foo").unwrap().id;
 
     let replaced = path_tree
-        .insert_or_replace_subtree(&root_node, "foo", None, subtree)
+        .insert_or_replace_subtree(root_node.id, "foo", None, subtree)
         .unwrap();
 
     // The replaced node retains its id and the parent node remains unchanged.
@@ -989,7 +1006,7 @@ fn replace_and_rename_leaf_node_with_subtree() {
     let replaced_node_id = find_node(&path_tree, "/foo").unwrap().id;
 
     let replaced = path_tree
-        .insert_or_replace_subtree(&root_node, "baz", Some("foo"), subtree)
+        .insert_or_replace_subtree(root_node.id, "baz", Some("foo"), subtree)
         .unwrap();
 
     assert_eq!(replaced_node_id, replaced.child_node_id);
@@ -1008,7 +1025,7 @@ fn insert_child_node_with_missing_old_child_replaces_occupying_subtree() {
 
     // The old child node "/a" does not exist.
     let NodeInsertedOrUpdated { node, parent } = path_tree
-        .insert_or_update_child_node_value(&root_node, "b", Some("a"), NodeValue::Leaf(42))
+        .insert_or_update_child_node_value(root_node.id, "b", Some("a"), NodeValue::Leaf(42))
         .unwrap();
 
     assert_ne!(occupying_node_id, node.id);
@@ -1046,7 +1063,7 @@ fn replace_inner_node_with_children_by_subtree_fails() {
         ] {
             let err = path_tree
                 .insert_or_replace_subtree(
-                    &root_node,
+                    root_node.id,
                     child_path_segment,
                     old_child_path_segment,
                     subtree,
@@ -1074,12 +1091,17 @@ fn replace_inner_node_without_children_by_subtree() {
     let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-1));
     let root_node = Arc::clone(path_tree.root_node());
     path_tree
-        .insert_or_update_child_node_value(&root_node, "foo", None, NodeValue::Inner(-2))
+        .insert_or_update_child_node_value(root_node.id, "foo", None, NodeValue::Inner(-2))
         .unwrap();
     let root_node = Arc::clone(path_tree.root_node());
 
     path_tree
-        .insert_or_replace_subtree(&root_node, "foo", None, new_tree_with_leaf_nodes(&["/x/y"]))
+        .insert_or_replace_subtree(
+            root_node.id,
+            "foo",
+            None,
+            new_tree_with_leaf_nodes(&["/x/y"]),
+        )
         .unwrap();
 
     assert!(find_node(&path_tree, "/foo/x/y").is_some());
@@ -1093,22 +1115,22 @@ fn modify_tree_with_outdated_nodes() {
     let outdated_root_node = Arc::clone(path_tree.root_node());
 
     path_tree
-        .insert_or_update_child_node_value(&outdated_root_node, "a", None, NodeValue::Leaf(1))
+        .insert_or_update_child_node_value(outdated_root_node.id, "a", None, NodeValue::Leaf(1))
         .unwrap();
     assert!(!path_tree.contains_node(&outdated_root_node));
     path_tree
-        .insert_or_update_child_node_value(&outdated_root_node, "b", None, NodeValue::Leaf(2))
+        .insert_or_update_child_node_value(outdated_root_node.id, "b", None, NodeValue::Leaf(2))
         .unwrap();
     path_tree
         .insert_or_replace_subtree(
-            &outdated_root_node,
+            outdated_root_node.id,
             "c",
             None,
             new_tree_with_leaf_nodes(&["/x"]),
         )
         .unwrap();
     path_tree
-        .update_node_value(&outdated_root_node, NodeValue::Inner(-2))
+        .update_node_value(outdated_root_node.id, NodeValue::Inner(-2))
         .unwrap();
 
     assert_eq!(Some(&-2), path_tree.root_node().node.inner_value());
@@ -1120,19 +1142,19 @@ fn modify_tree_with_outdated_nodes() {
 
     // The children of the current node must be considered, not those of the outdated node.
     assert!(matches!(
-        path_tree.update_node_value(&outdated_root_node, NodeValue::Leaf(3)),
+        path_tree.update_node_value(outdated_root_node.id, NodeValue::Leaf(3)),
         Err(UpdateNodeValueError::ValueTypeMismatch {
             value: NodeValue::Leaf(3)
         })
     ));
     let outdated_child_node = Arc::clone(find_node(&path_tree, "/c").unwrap());
     path_tree
-        .insert_or_update_child_node_value(&outdated_child_node, "y", None, NodeValue::Leaf(4))
+        .insert_or_update_child_node_value(outdated_child_node.id, "y", None, NodeValue::Leaf(4))
         .unwrap();
     assert!(
         path_tree
             .insert_or_replace_subtree(
-                &outdated_root_node,
+                outdated_root_node.id,
                 "c",
                 None,
                 new_tree_with_leaf_nodes(&["/z"]),
@@ -1145,23 +1167,23 @@ fn modify_tree_with_outdated_nodes() {
 fn modify_tree_with_removed_node_fails() {
     let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar", "/baz"]);
     let removed_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
-    path_tree.remove_subtree_by_id(removed_node.id).unwrap();
+    path_tree.remove_subtree(removed_node.id).unwrap();
 
     assert!(matches!(
-        path_tree.update_node_value(&removed_node, NodeValue::Inner(1)),
+        path_tree.update_node_value(removed_node.id, NodeValue::Inner(1)),
         Err(UpdateNodeValueError::NodeNotFound {
             value: NodeValue::Inner(1)
         })
     ));
     assert!(matches!(
-        path_tree.insert_or_update_child_node_value(&removed_node, "a", None, NodeValue::Leaf(2)),
+        path_tree.insert_or_update_child_node_value(removed_node.id, "a", None, NodeValue::Leaf(2)),
         Err(InsertOrUpdateNodeValueError::NodeNotFound {
             value: NodeValue::Leaf(2)
         })
     ));
     assert!(matches!(
         path_tree.insert_or_replace_subtree(
-            &removed_node,
+            removed_node.id,
             "a",
             None,
             PathTree::new(Default::default(), NodeValue::Leaf(3)),
@@ -1180,22 +1202,22 @@ fn descendants_of_outdated_nodes() {
     let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar", "/baz"]);
     let outdated_root_node = Arc::clone(path_tree.root_node());
     let removed_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
-    path_tree.remove_subtree_by_id(removed_node.id).unwrap();
+    path_tree.remove_subtree(removed_node.id).unwrap();
 
     // The descendants of the current node are returned.
     let remaining_node_id = find_node(&path_tree, "/baz").unwrap().id;
     assert_eq!(
         vec![remaining_node_id],
         path_tree
-            .descendant_nodes(&outdated_root_node)
+            .descendant_nodes(outdated_root_node.id)
             .map(|edge| edge.node_id)
             .collect::<Vec<_>>()
     );
-    assert_eq!(1, path_tree.descendant_nodes_count(&outdated_root_node));
+    assert_eq!(1, path_tree.descendant_nodes_count(outdated_root_node.id));
 
     // Nodes that do not exist have no descendants.
-    assert_eq!(0, path_tree.descendant_nodes(&removed_node).count());
-    assert_eq!(0, path_tree.descendant_nodes_count(&removed_node));
+    assert_eq!(0, path_tree.descendant_nodes(removed_node.id).count());
+    assert_eq!(0, path_tree.descendant_nodes_count(removed_node.id));
 
     // Missing children of an outdated inner node are not counted.
     let crate::Node::Inner(outdated_inner_node) = &outdated_root_node.node else {
@@ -1213,7 +1235,7 @@ fn count_descendants_of_deep_tree() {
 
     assert_eq!(
         DEPTH,
-        path_tree.descendant_nodes_count(path_tree.root_node())
+        path_tree.descendant_nodes_count(path_tree.root_node_id())
     );
     assert_eq!(1 + DEPTH, path_tree.nodes_count().get());
 }
@@ -1226,18 +1248,18 @@ fn resolve_relative_node_path_from_outdated_node() {
     let removed_node_id = find_node(&path_tree, "/foo/baz").unwrap().id;
     path_tree
         .insert_or_update_child_node_value(
-            &outdated_node,
+            outdated_node.id,
             "renamed",
             Some("bar"),
             NodeValue::Leaf(1),
         )
         .unwrap();
-    path_tree.remove_subtree_by_id(removed_node_id).unwrap();
+    path_tree.remove_subtree(removed_node_id).unwrap();
 
     let resolve = |path_tree: &PathTree, path: &'static str| {
         path_tree
             .resolve_relative_node_path(
-                &outdated_node,
+                outdated_node.id,
                 &SlashPath::new(Cow::Borrowed(path)),
                 MatchNodePath::Full,
             )
@@ -1252,7 +1274,7 @@ fn resolve_relative_node_path_from_outdated_node() {
     assert_eq!(None, resolve(&path_tree, "baz"));
 
     // Nothing could be resolved if the start node does not exist.
-    path_tree.remove_subtree_by_id(outdated_node.id).unwrap();
+    path_tree.remove_subtree(outdated_node.id).unwrap();
     assert_eq!(None, resolve(&path_tree, ""));
     assert_eq!(None, resolve(&path_tree, "renamed"));
 }
@@ -1263,24 +1285,29 @@ fn ancestors_of_outdated_nodes() {
     let parent_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
     let outdated_node = Arc::clone(find_node(&path_tree, "/foo/bar").unwrap());
     path_tree
-        .insert_or_update_child_node_value(&parent_node, "renamed", Some("bar"), NodeValue::Leaf(1))
+        .insert_or_update_child_node_value(
+            parent_node.id,
+            "renamed",
+            Some("bar"),
+            NodeValue::Leaf(1),
+        )
         .unwrap();
 
     // The current path segment is returned.
     assert_eq!(
         vec!["renamed", "foo"],
         path_tree
-            .ancestor_nodes(&outdated_node)
+            .ancestor_nodes(outdated_node.id)
             .map(|edge| edge.path_segment)
             .collect::<Vec<_>>()
     );
-    assert_eq!(2, path_tree.ancestor_nodes_count(&outdated_node));
+    assert_eq!(2, path_tree.ancestor_nodes_count(outdated_node.id));
 
     // Nodes that do not exist have no ancestors, even if their former parent still exists.
-    path_tree.remove_subtree_by_id(outdated_node.id).unwrap();
+    path_tree.remove_subtree(outdated_node.id).unwrap();
     assert!(path_tree.lookup_node(parent_node.id).is_some());
-    assert_eq!(0, path_tree.ancestor_nodes(&outdated_node).count());
-    assert_eq!(0, path_tree.ancestor_nodes_count(&outdated_node));
+    assert_eq!(0, path_tree.ancestor_nodes(outdated_node.id).count());
+    assert_eq!(0, path_tree.ancestor_nodes_count(outdated_node.id));
 }
 
 #[test]
@@ -1299,13 +1326,13 @@ fn modifying_tree_does_not_affect_snapshots() {
         )
         .unwrap();
     path_tree
-        .insert_or_update_child_node_value(&foo, "bar2", Some("bar"), NodeValue::Leaf(2))
+        .insert_or_update_child_node_value(foo.id, "bar2", Some("bar"), NodeValue::Leaf(2))
         .unwrap();
     path_tree
-        .insert_or_replace_subtree(&foo, "sub", None, new_tree_with_leaf_nodes(&["/a/b"]))
+        .insert_or_replace_subtree(foo.id, "sub", None, new_tree_with_leaf_nodes(&["/a/b"]))
         .unwrap();
     let baz_id = find_node(&path_tree, "/foo/baz").unwrap().id;
-    path_tree.remove_subtree_by_id(baz_id).unwrap();
+    path_tree.remove_subtree(baz_id).unwrap();
 
     assert_all_nodes_reachable(&path_tree);
     assert!(find_node(&path_tree, "/foo/sub/a/b").is_some());

@@ -250,14 +250,6 @@ impl<T: PathTreeTypes> PathTree<T> {
         self.nodes.get(&id)
     }
 
-    /// Look up the current version of a node that might be outdated.
-    ///
-    /// The node is identified by its id. Returns `None` if the tree does not
-    /// contain a node with this id (anymore).
-    fn lookup_current_node(&self, node: &TreeNode<T>) -> Option<&Arc<TreeNode<T>>> {
-        self.lookup_node(node.id)
-    }
-
     /// Get an existing node by its id.
     ///
     /// Only used internally for node ids that must exist. If the node does not exist
@@ -300,9 +292,12 @@ impl<T: PathTreeTypes> PathTree<T> {
         )
     }
 
+    /// Check if the tree contains exactly this version of a node.
+    ///
+    /// Returns `false` if the given node is outdated.
     #[must_use]
     pub fn contains_node(&self, node: &Arc<TreeNode<T>>) -> bool {
-        self.lookup_current_node(node)
+        self.lookup_node(node.id)
             .is_some_and(|tree_node| Arc::ptr_eq(tree_node, node))
     }
 
@@ -323,28 +318,27 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Find a node by its path relative to the given start node.
     ///
-    /// The segments of `path` are resolved starting at `start_node`.
+    /// The segments of `path` are resolved starting at the start node.
     /// An empty path resolves to the start node itself.
     ///
-    /// The start node is identified by its id, i.e. the given node might be
-    /// outdated. Returns `None` if the tree does not contain a node with this id.
+    /// Returns `None` if the tree does not contain the start node.
     ///
     /// Also returns `None` if not even the first segment of a non-empty path
     /// matches, independent of `match_path`.
     ///
     /// Returns the found node and the number of resolved path segments,
-    /// counted from `start_node`.
+    /// counted from the start node.
     #[must_use]
     pub fn resolve_relative_node_path<'a, P>(
         &'a self,
-        start_node: &Arc<TreeNode<T>>,
+        start_node_id: T::NodeId,
         path: &P,
         match_path: MatchNodePath,
     ) -> Option<NodePathResolved<'a, T>>
     where
         P: SegmentedPath<T::PathSegment> + ?Sized,
     {
-        let start_node = self.lookup_current_node(start_node)?;
+        let start_node = self.lookup_node(start_node_id)?;
         self.resolve_node_path_from(start_node, path, match_path)
     }
 
@@ -481,8 +475,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         let mut path_segments = path.segments();
         let Some(first_path_segment) = path_segments.next() else {
             // The root path has no segments.
-            let old_root_node = Arc::clone(self.root_node());
-            let node = self.update_node_value(&old_root_node, new_value)?;
+            let node = self.update_node_value(self.root_node_id, new_value)?;
             return Ok(NodeInsertedOrUpdated { node, parent: None });
         };
         match self.create_missing_ancestor_nodes(
@@ -509,10 +502,9 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Insert or update a child node in the tree.
     ///
-    /// The parent node must exist and it must be an inner node. It is identified
-    /// by its id, i.e. the given node might be outdated. Fails with
+    /// The parent node must exist and it must be an inner node. Fails with
     /// [`InsertOrUpdateNodeValueError::NodeNotFound`] if the tree does not contain
-    /// a node with this id.
+    /// the parent node.
     ///
     /// By providing `old_child_path_segment` an existing node could
     /// be renamed and updated. This will retain its `NodeId`. If no
@@ -527,12 +519,12 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// In case of an error, the new value is returned back to the caller.
     pub fn insert_or_update_child_node_value(
         &mut self,
-        parent_node: &Arc<TreeNode<T>>,
+        parent_node_id: T::NodeId,
         child_path_segment: &T::PathSegment,
         old_child_path_segment: Option<&T::PathSegment>,
         new_value: NodeValue<T>,
     ) -> Result<NodeInsertedOrUpdated<T>, InsertOrUpdateNodeValueError<T>> {
-        let Some(parent_node) = self.lookup_current_node(parent_node) else {
+        let Some(parent_node) = self.lookup_node(parent_node_id) else {
             return Err(InsertOrUpdateNodeValueError::NodeNotFound { value: new_value });
         };
         if matches!(parent_node.node, Node::Leaf(_)) {
@@ -545,7 +537,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             });
         }
         self.insert_or_update_child_node_value_by_parent_id(
-            parent_node.id,
+            parent_node_id,
             child_path_segment,
             old_child_path_segment,
             new_value,
@@ -574,7 +566,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             log::debug!("Updating value of existing child node {child_node_id}");
             if old_child_path_segment == child_path_segment {
                 // No renaming, i.e. the parent node remains unchanged.
-                let node = self.update_node_value(&old_child_node, new_value)?;
+                let node = self.update_node_value(child_node_id, new_value)?;
                 return Ok(NodeInsertedOrUpdated { node, parent: None });
             }
             // Must not modify the tree on error.
@@ -660,7 +652,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             parent_node: _,
             child_path_segment: removed_child_path_segment,
             removed_subtree,
-        } = self.remove_subtree_by_id(child_node_id)?;
+        } = self.remove_subtree(child_node_id)?;
         debug_assert_eq!(removed_child_path_segment.borrow(), child_path_segment);
         Some(removed_subtree)
     }
@@ -673,15 +665,14 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// In case of an error, the new value is returned back to the caller.
     ///
-    /// The node is identified by its id, i.e. the given node might be outdated.
     /// Fails with [`UpdateNodeValueError::NodeNotFound`] if the tree does not
-    /// contain a node with this id.
+    /// contain the node.
     pub fn update_node_value(
         &mut self,
-        node: &Arc<TreeNode<T>>,
+        node_id: T::NodeId,
         new_value: NodeValue<T>,
     ) -> Result<Arc<TreeNode<T>>, UpdateNodeValueError<T>> {
-        let Some(node) = self.lookup_current_node(node) else {
+        let Some(node) = self.lookup_node(node_id) else {
             return Err(UpdateNodeValueError::NodeNotFound { value: new_value });
         };
         let node = Arc::clone(node);
@@ -704,7 +695,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// Returns the removed subtree or `None` if unchanged.
     /// The node ids in the removed subtree remain unchanged.
     #[expect(clippy::missing_panics_doc, reason = "never panics")]
-    pub fn remove_subtree_by_id(&mut self, node_id: T::NodeId) -> Option<SubtreeRemoved<T>> {
+    pub fn remove_subtree(&mut self, node_id: T::NodeId) -> Option<SubtreeRemoved<T>> {
         if node_id == self.root_node_id {
             // Cannot remove the root node.
             return None;
@@ -763,10 +754,9 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Insert a subtree.
     ///
-    /// The parent node must exist and it must be an inner node. It is identified
-    /// by its id, i.e. the given node might be outdated. Fails with
+    /// The parent node must exist and it must be an inner node. Fails with
     /// [`InsertOrUpdateNodeValueError::NodeNotFound`] if the tree does not contain
-    /// a node with this id.
+    /// the parent node.
     ///
     /// The root node of the subtree will replace an existing node.
     /// The existing node must not have any children, otherwise the
@@ -787,12 +777,12 @@ impl<T: PathTreeTypes> PathTree<T> {
     #[expect(clippy::missing_panics_doc, reason = "never panics")]
     pub fn insert_or_replace_subtree(
         &mut self,
-        parent_node: &Arc<TreeNode<T>>,
+        parent_node_id: T::NodeId,
         child_path_segment: &T::PathSegment,
         old_child_path_segment: Option<&T::PathSegment>,
         mut subtree: Self,
     ) -> Result<SubtreeInsertedOrReplaced<T>, InsertOrUpdateNodeValueError<T>> {
-        let Some(current_parent_node) = self.lookup_current_node(parent_node) else {
+        let Some(current_parent_node) = self.lookup_node(parent_node_id) else {
             return Err(InsertOrUpdateNodeValueError::NodeNotFound {
                 value: subtree.root_node().node.clone().into_value(),
             });
@@ -838,7 +828,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             node: child_node,
             parent: parent_updated,
         } = self.insert_or_update_child_node_value(
-            parent_node,
+            parent_node_id,
             child_path_segment,
             old_child_path_segment,
             take_subtree_node(subtree_root_node_id).node.into_value(),
@@ -881,7 +871,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         // The parent node remains unchanged if an existing child node has been replaced
         // in place, i.e. without renaming it.
         let parent = parent_updated.unwrap_or_else(|| ParentNodeUpdated {
-            node: Arc::clone(self.get_node(parent_node.id)),
+            node: Arc::clone(self.get_node(parent_node_id)),
             removed_subtree: None,
         });
         Ok(SubtreeInsertedOrReplaced {
@@ -904,7 +894,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         // The order of removal is irrelevant. Nodes that have already been removed
         // together with an ancestor are skipped.
         for node_id in node_ids_to_remove {
-            self.remove_subtree_by_id(node_id);
+            self.remove_subtree(node_id);
         }
     }
 
@@ -926,7 +916,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             // Verify invariants
             debug_assert_eq!(
                 nodes_count,
-                1 + self.descendant_nodes_count(self.root_node())
+                1 + self.descendant_nodes_count(self.root_node_id)
             );
             debug_assert_eq!(nodes_count, self.nodes().count());
         }
@@ -943,22 +933,20 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// Returns the parent node and the respective path segment from the child node
     /// in bottom-up order.
     ///
-    /// The node is identified by its id, i.e. the given node might be outdated.
-    /// The iterator is empty if the tree does not contain a node with this id.
-    pub fn ancestor_nodes<'a>(
-        &'a self,
-        node: &'a Arc<TreeNode<T>>,
-    ) -> impl Iterator<Item = HalfEdgeTreeNode<'a, T>> + Clone {
-        AncestorTreeNodeIter::new(self, node)
+    /// The iterator is empty if the tree does not contain the node.
+    pub fn ancestor_nodes(
+        &self,
+        node_id: T::NodeId,
+    ) -> impl Iterator<Item = HalfEdgeTreeNode<'_, T>> + Clone {
+        AncestorTreeNodeIter::new(self, node_id)
     }
 
     /// The number of parent nodes of the given node up to the root node.
     ///
-    /// The node is identified by its id, i.e. the given node might be outdated.
-    /// Returns 0 if the tree does not contain a node with this id.
+    /// Returns 0 if the tree does not contain the node.
     #[must_use]
-    pub fn ancestor_nodes_count(&self, node: &Arc<TreeNode<T>>) -> usize {
-        self.ancestor_nodes(node).count()
+    pub fn ancestor_nodes_count(&self, node_id: T::NodeId) -> usize {
+        self.ancestor_nodes(node_id).count()
     }
 
     /// Returns an iterator over all descendants of this node
@@ -968,13 +956,9 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// The ordering of nodes is undefined and an implementation detail. Only parent
     /// nodes are guaranteed to be visited before their children.
     ///
-    /// The node is identified by its id, i.e. the given node might be outdated.
-    /// The iterator is empty if the tree does not contain a node with this id.
-    pub fn descendant_nodes<'a>(
-        &'a self,
-        node: &'a Arc<TreeNode<T>>,
-    ) -> impl Iterator<Item = HalfEdge<'a, T>> {
-        self.lookup_current_node(node).map_or_else(
+    /// The iterator is empty if the tree does not contain the node.
+    pub fn descendant_nodes(&self, node_id: T::NodeId) -> impl Iterator<Item = HalfEdge<'_, T>> {
+        self.lookup_node(node_id).map_or_else(
             || DepthFirstDescendantsIter::empty(self),
             |node| node.node.descendants(self),
         )
@@ -982,11 +966,10 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Number of child nodes of the given node (recursively).
     ///
-    /// The node is identified by its id, i.e. the given node might be outdated.
-    /// Returns 0 if the tree does not contain a node with this id.
+    /// Returns 0 if the tree does not contain the node.
     #[must_use]
-    pub fn descendant_nodes_count(&self, node: &Arc<TreeNode<T>>) -> usize {
-        self.descendant_nodes(node).count()
+    pub fn descendant_nodes_count(&self, node_id: T::NodeId) -> usize {
+        self.descendant_nodes(node_id).count()
     }
 }
 
@@ -1046,13 +1029,12 @@ pub struct AncestorTreeNodeIter<'a, T: PathTreeTypes> {
 impl<'a, T: PathTreeTypes> AncestorTreeNodeIter<'a, T> {
     /// Create a new iterator over all ancestor nodes of the given node.
     ///
-    /// The node is identified by its id, i.e. the given node might be outdated.
-    /// The iterator is empty if the tree does not contain a node with this id.
+    /// The iterator is empty if the tree does not contain the node.
     #[must_use]
-    pub fn new(tree: &'a PathTree<T>, node: &Arc<TreeNode<T>>) -> Self {
+    pub fn new(tree: &'a PathTree<T>, node_id: T::NodeId) -> Self {
         Self {
             tree,
-            next_node: tree.lookup_current_node(node),
+            next_node: tree.lookup_node(node_id),
         }
     }
 }
