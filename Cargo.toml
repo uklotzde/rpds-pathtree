@@ -16,6 +16,7 @@ rust-version = "1.89"
 include = ["/src", "/README.md", "/LICENSES"]
 
 [dependencies]
+archery = "1.2.2"
 derive_more = { version = "2.1.1", features = ["display", "error"] }
 itertools = "0.16.0"
 log = "0.4.35"
@@ -24,8 +25,16 @@ rpds = "1.2.1"
 
 [features]
 default = []
+# Provides `PathTreeSync` that could be shared between threads.
+#
+# `rpds` has no corresponding feature. It is generic over the pointer kind and
+# `ArcTK` as used by `rpds::HashTrieMapSync` requires "triomphe".
+sync = ["archery/triomphe"]
 # Enables additional debug assertions that may severely impact the runtime performance.
 expensive-debug-assertions = []
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints.rust]
 elided_lifetimes_in_paths = "warn"

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: The rpds-pathtree authors
 // SPDX-License-Identifier: MPL-2.0
 
-use std::{borrow::Borrow, collections::HashSet, fmt, hash::Hash, num::NonZeroUsize, sync::Arc};
+use std::{borrow::Borrow, collections::HashSet, fmt, hash::Hash, num::NonZeroUsize};
 
+use archery::{RcK, SharedPointer, SharedPointerKind};
 use derive_more::{Display, Error};
 
 use crate::{
@@ -117,21 +118,22 @@ pub enum MoveNodeError {
 ///
 /// Returns the subtree back to the caller.
 #[derive(Debug, Display, Error)]
-pub enum InsertSubtreeError<T>
+pub enum InsertSubtreeError<T, P = RcK>
 where
     T: PathTreeTypes,
+    P: SharedPointerKind,
 {
     /// The parent node does not exist in the tree (anymore).
     #[display("parent node not found")]
-    ParentNotFound { subtree: PathTree<T> },
+    ParentNotFound { subtree: PathTree<T, P> },
     /// The parent node is a leaf node.
     #[display("parent node is a leaf node")]
-    ParentIsLeaf { subtree: PathTree<T> },
+    ParentIsLeaf { subtree: PathTree<T, P> },
     /// The parent node already contains a child node with the same path segment.
     #[display("child node {child_node_id} already exists")]
     ChildExists {
         child_node_id: T::NodeId,
-        subtree: PathTree<T>,
+        subtree: PathTree<T, P>,
     },
 }
 
@@ -152,23 +154,35 @@ impl<Id: Copy> InsertedOrUpdated<Id> {
 }
 
 /// Return type when moving a node.
-#[derive(Debug, Clone)]
-pub struct NodeMoved<T>
+#[derive(Debug)]
+pub struct NodeMoved<T, P = RcK>
 where
     T: PathTreeTypes,
+    P: SharedPointerKind,
 {
     /// Replaced subtree.
     ///
     /// A new tree built from the node that has previously been located at the
     /// new path and all its descendants.
-    pub replaced_subtree: Option<PathTree<T>>,
+    pub replaced_subtree: Option<PathTree<T, P>>,
+}
+
+// Not derived to avoid the bound `P: Clone`.
+impl<T: PathTreeTypes, P: SharedPointerKind> Clone for NodeMoved<T, P> {
+    fn clone(&self) -> Self {
+        let Self { replaced_subtree } = self;
+        Self {
+            replaced_subtree: replaced_subtree.clone(),
+        }
+    }
 }
 
 /// Return type when removing a node from the tree.
-#[derive(Debug, Clone)]
-pub struct SubtreeRemoved<T>
+#[derive(Debug)]
+pub struct SubtreeRemoved<T, P = RcK>
 where
     T: PathTreeTypes,
+    P: SharedPointerKind,
 {
     /// The former parent node of the removed node.
     pub parent_node_id: T::NodeId,
@@ -182,33 +196,77 @@ where
     /// Removed subtree.
     ///
     /// A new tree built from the removed node and all its descendants.
-    pub removed_subtree: PathTree<T>,
+    pub removed_subtree: PathTree<T, P>,
+}
+
+// Not derived to avoid the bound `P: Clone`.
+impl<T: PathTreeTypes, P: SharedPointerKind> Clone for SubtreeRemoved<T, P> {
+    fn clone(&self) -> Self {
+        let Self {
+            parent_node_id,
+            child_path_segment,
+            removed_subtree,
+        } = self;
+        Self {
+            parent_node_id: *parent_node_id,
+            child_path_segment: child_path_segment.clone(),
+            removed_subtree: removed_subtree.clone(),
+        }
+    }
 }
 
 /// Cheaply clonable path tree structure.
 ///
-/// Could be shared safely between multiple threads, if all the types that
-/// it contains are [`Send`] and [`Sync`].
-#[derive(Debug, Clone)]
-pub struct PathTree<T>
+/// The type parameter `P` selects the kind of reference-counting pointer that is
+/// used for sharing both the nodes and the internal data structures.
+///
+/// The default [`RcK`] is not thread-safe. Enable the feature `"sync"` and use
+/// `PathTreeSync` for sharing trees between multiple threads. This requires that
+/// all the types it contains are [`Send`] and [`Sync`].
+#[derive(Debug)]
+pub struct PathTree<T, P = RcK>
 where
     T: PathTreeTypes,
+    P: SharedPointerKind,
 {
     root_node_id: T::NodeId,
-    nodes: HashMap<T::NodeId, Arc<TreeNode<T>>>,
+    nodes: HashMap<T::NodeId, SharedPointer<TreeNode<T, P>, P>, P>,
     new_node_id: T::NewNodeId,
 }
 
+// Not derived to avoid the bound `P: Clone`.
+impl<T: PathTreeTypes, P: SharedPointerKind> Clone for PathTree<T, P> {
+    fn clone(&self) -> Self {
+        let Self {
+            root_node_id,
+            nodes,
+            new_node_id,
+        } = self;
+        Self {
+            root_node_id: *root_node_id,
+            nodes: nodes.clone(),
+            new_node_id: new_node_id.clone(),
+        }
+    }
+}
+
+/// [`PathTree`] that could be shared between multiple threads.
+///
+/// Uses atomic reference counting.
+#[cfg(feature = "sync")]
+pub type PathTreeSync<T> = PathTree<T, archery::ArcTK>;
+
 /// The longest prefix of a path that could be resolved.
-#[derive(Debug, Clone)]
-pub struct NodePathResolved<'a, T>
+#[derive(Debug)]
+pub struct NodePathResolved<'a, T, P = RcK>
 where
     T: PathTreeTypes,
+    P: SharedPointerKind,
 {
     /// The last node on the path that exists.
     ///
     /// Equals the start node if none of the path segments matches.
-    pub node: &'a Arc<TreeNode<T>>,
+    pub node: &'a SharedPointer<TreeNode<T, P>, P>,
 
     /// Number of matched path segments, counted from the start node.
     pub matched_segments: usize,
@@ -217,10 +275,48 @@ where
     pub is_full: bool,
 }
 
+// Not derived to avoid the bound `P: Clone`.
+impl<T: PathTreeTypes, P: SharedPointerKind> Clone for NodePathResolved<'_, T, P> {
+    fn clone(&self) -> Self {
+        let Self {
+            node,
+            matched_segments,
+            is_full,
+        } = self;
+        Self {
+            node,
+            matched_segments: *matched_segments,
+            is_full: *is_full,
+        }
+    }
+}
+
 impl<T: PathTreeTypes> PathTree<T> {
     /// Create a new path tree with the given root node.
+    ///
+    /// The tree is not thread-safe.
     #[must_use]
-    pub fn new(mut new_node_id: T::NewNodeId, root_node_value: NodeValueOf<T>) -> Self {
+    pub fn new(new_node_id: T::NewNodeId, root_node_value: NodeValueOf<T>) -> Self {
+        Self::new_with_ptr_kind(new_node_id, root_node_value)
+    }
+}
+
+#[cfg(feature = "sync")]
+impl<T: PathTreeTypes> PathTreeSync<T> {
+    /// Create a new, thread-safe path tree with the given root node.
+    #[must_use]
+    pub fn new_sync(new_node_id: T::NewNodeId, root_node_value: NodeValueOf<T>) -> Self {
+        Self::new_with_ptr_kind(new_node_id, root_node_value)
+    }
+}
+
+impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
+    /// Create a new path tree with the given root node and kind of pointer.
+    #[must_use]
+    pub fn new_with_ptr_kind(
+        mut new_node_id: T::NewNodeId,
+        root_node_value: NodeValueOf<T>,
+    ) -> Self {
         let root_node_id = new_node_id.new_node_id();
         let root_node = TreeNode {
             id: root_node_id,
@@ -228,7 +324,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             content: NodeContent::from_value_without_children(root_node_value),
         };
         let mut nodes = HashMap::default();
-        nodes.insert_mut(root_node_id, Arc::new(root_node));
+        nodes.insert_mut(root_node_id, SharedPointer::new(root_node));
         Self {
             root_node_id,
             nodes,
@@ -257,12 +353,12 @@ impl<T: PathTreeTypes> PathTree<T> {
     }
 
     #[must_use]
-    pub fn root_node(&self) -> &Arc<TreeNode<T>> {
+    pub fn root_node(&self) -> &SharedPointer<TreeNode<T, P>, P> {
         self.get_node(self.root_node_id)
     }
 
     #[must_use]
-    pub fn lookup_node(&self, id: T::NodeId) -> Option<&Arc<TreeNode<T>>> {
+    pub fn lookup_node(&self, id: T::NodeId) -> Option<&SharedPointer<TreeNode<T, P>, P>> {
         self.nodes.get(&id)
     }
 
@@ -275,7 +371,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// Panics if the node does not exist.
     #[must_use]
-    pub(crate) fn get_node(&self, id: T::NodeId) -> &Arc<TreeNode<T>> {
+    pub(crate) fn get_node(&self, id: T::NodeId) -> &SharedPointer<TreeNode<T, P>, P> {
         self.nodes.get(&id).expect("node exists")
     }
 
@@ -284,9 +380,9 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// The parent node must not be outdated.
     fn find_child_node(
         &self,
-        parent_node: &TreeNode<T>,
+        parent_node: &TreeNode<T, P>,
         path_segment: &T::PathSegment,
-    ) -> Option<&Arc<TreeNode<T>>> {
+    ) -> Option<&SharedPointer<TreeNode<T, P>, P>> {
         let child_node = self.get_node(parent_node.find_child(path_segment)?);
         debug_assert!(child_node.parent.as_ref().is_some_and(|parent| {
             parent.node_id == parent_node.id && parent.path_segment.borrow() == path_segment
@@ -296,9 +392,9 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Find a node by its path.
     #[must_use]
-    pub fn find_node<P>(&self, path: &P) -> Option<&Arc<TreeNode<T>>>
+    pub fn find_node<Q>(&self, path: &Q) -> Option<&SharedPointer<TreeNode<T, P>, P>>
     where
-        P: RootPath<T::PathSegment> + ?Sized,
+        Q: RootPath<T::PathSegment> + ?Sized,
     {
         let NodePathResolved {
             node,
@@ -312,18 +408,18 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// Returns `false` if the given node is outdated.
     #[must_use]
-    pub fn contains_node(&self, node: &Arc<TreeNode<T>>) -> bool {
+    pub fn contains_node(&self, node: &SharedPointer<TreeNode<T, P>, P>) -> bool {
         self.lookup_node(node.id)
-            .is_some_and(|tree_node| Arc::ptr_eq(tree_node, node))
+            .is_some_and(|tree_node| SharedPointer::ptr_eq(tree_node, node))
     }
 
     /// Resolve a path as far as possible.
     ///
     /// Use [`Self::find_node()`] if only full matches are relevant.
     #[must_use]
-    pub fn resolve_node_path<P>(&self, path: &P) -> NodePathResolved<'_, T>
+    pub fn resolve_node_path<Q>(&self, path: &Q) -> NodePathResolved<'_, T, P>
     where
-        P: RootPath<T::PathSegment> + ?Sized,
+        Q: RootPath<T::PathSegment> + ?Sized,
     {
         self.resolve_node_path_from(self.root_node(), path)
     }
@@ -334,25 +430,25 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// Returns `None` if the tree does not contain the start node.
     #[must_use]
-    pub fn resolve_relative_node_path<P>(
+    pub fn resolve_relative_node_path<Q>(
         &self,
         start_node_id: T::NodeId,
-        path: &P,
-    ) -> Option<NodePathResolved<'_, T>>
+        path: &Q,
+    ) -> Option<NodePathResolved<'_, T, P>>
     where
-        P: SegmentedPath<T::PathSegment> + ?Sized,
+        Q: SegmentedPath<T::PathSegment> + ?Sized,
     {
         self.lookup_node(start_node_id)
             .map(|start_node| self.resolve_node_path_from(start_node, path))
     }
 
-    fn resolve_node_path_from<'a, P>(
+    fn resolve_node_path_from<'a, Q>(
         &'a self,
-        start_node: &'a Arc<TreeNode<T>>,
-        path: &P,
-    ) -> NodePathResolved<'a, T>
+        start_node: &'a SharedPointer<TreeNode<T, P>, P>,
+        path: &Q,
+    ) -> NodePathResolved<'a, T, P>
     where
-        P: SegmentedPath<T::PathSegment> + ?Sized,
+        Q: SegmentedPath<T::PathSegment> + ?Sized,
     {
         // TODO: Use a trie data structure and Aho-Corasick algo for faster lookup?
         let mut node = start_node;
@@ -391,14 +487,14 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// # Panics
     ///
     /// Panics if [`NewNodeId`] generates an id that is already in use.
-    pub fn ensure_inner_node<P>(
+    pub fn ensure_inner_node<Q>(
         &mut self,
-        path: &P,
+        path: &Q,
         new_inner_value: impl FnMut() -> T::InnerValue,
         leaf_to_inner_value: impl FnOnce(&T::LeafValue) -> Option<T::InnerValue>,
     ) -> Result<T::NodeId, LeafNodeConflict<T::NodeId>>
     where
-        P: RootPath<T::PathSegment> + ?Sized,
+        Q: RootPath<T::PathSegment> + ?Sized,
     {
         self.ensure_inner_nodes(path.segments(), new_inner_value, leaf_to_inner_value)
     }
@@ -436,7 +532,8 @@ impl<T: PathTreeTypes> PathTree<T> {
                 content: NodeContent::Inner(InnerNode::new(inner_value)),
             };
             log::debug!("Replacing leaf node {node:?} with inner node {inner_node:?}");
-            self.nodes.insert_mut(node_id, Arc::new(inner_node));
+            self.nodes
+                .insert_mut(node_id, SharedPointer::new(inner_node));
         }
         // Add new, empty inner nodes for the remaining path segments.
         for path_segment in path_segments {
@@ -461,15 +558,15 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// # Panics
     ///
     /// Panics if [`NewNodeId`] generates an id that is already in use.
-    pub fn insert_or_update_node_value<P>(
+    pub fn insert_or_update_node_value<Q>(
         &mut self,
-        path: &P,
+        path: &Q,
         new_value: NodeValueOf<T>,
         new_inner_value: impl FnMut() -> T::InnerValue,
         leaf_to_inner_value: impl FnOnce(&T::LeafValue) -> Option<T::InnerValue>,
     ) -> Result<InsertedOrUpdated<T::NodeId>, SetChildError<T>>
     where
-        P: RootPath<T::PathSegment> + ?Sized,
+        Q: RootPath<T::PathSegment> + ?Sized,
     {
         let Some((parent_path_len, child_path_segment)) = path.segments().enumerate().last() else {
             // The root path has no segments.
@@ -555,7 +652,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         let Some(node) = self.lookup_node(node_id) else {
             return Err(SetValueError::NodeNotFound { value: new_value });
         };
-        let new_node = Arc::new(TreeNode {
+        let new_node = SharedPointer::new(TreeNode {
             id: node_id,
             parent: node.parent.clone(),
             content: try_clone_content_with_value(&node.content, new_value)?,
@@ -575,7 +672,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         &mut self,
         parent_node_id: T::NodeId,
         path_segment: &T::PathSegment,
-        content: NodeContent<T>,
+        content: NodeContent<T, P>,
     ) -> T::NodeId {
         let id = self.new_node_id();
         let node = TreeNode {
@@ -584,7 +681,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             content,
         };
         log::debug!("Inserting child node {node:?}");
-        self.nodes.insert_mut(id, Arc::new(node));
+        self.nodes.insert_mut(id, SharedPointer::new(node));
         self.attach_child_node(parent_node_id, path_segment, id);
         id
     }
@@ -602,7 +699,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         debug_assert_ne!(parent_node_id, child_node_id);
         let path_segment = T::path_segment_to_owned(path_segment);
         let child_node = self.nodes.get_mut(&child_node_id).expect("node exists");
-        Arc::make_mut(child_node).parent = Some(ParentLink {
+        SharedPointer::make_mut(child_node).parent = Some(ParentLink {
             path_segment: path_segment.clone(),
             node_id: parent_node_id,
         });
@@ -631,7 +728,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         node_id: T::NodeId,
         new_parent_node_id: T::NodeId,
         new_path_segment: &T::PathSegment,
-    ) -> Result<NodeMoved<T>, MoveNodeError> {
+    ) -> Result<NodeMoved<T, P>, MoveNodeError> {
         let node = self
             .lookup_node(node_id)
             .ok_or(MoveNodeError::NodeNotFound)?;
@@ -687,8 +784,8 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// Returns the removed subtree or `None` if unchanged.
     /// The node ids in the removed subtree remain unchanged.
-    pub fn remove_subtree(&mut self, node_id: T::NodeId) -> Option<SubtreeRemoved<T>> {
-        let node = Arc::clone(self.lookup_node(node_id)?);
+    pub fn remove_subtree(&mut self, node_id: T::NodeId) -> Option<SubtreeRemoved<T, P>> {
+        let node = SharedPointer::clone(self.lookup_node(node_id)?);
         // The root node has no parent and cannot be removed.
         let ParentLink {
             path_segment: child_path_segment,
@@ -700,12 +797,12 @@ impl<T: PathTreeTypes> PathTree<T> {
         // Split off the nodes of the subtree from the remaining nodes. The descendants
         // of the removed node could still be collected, even though the tree is already
         // incomplete.
-        let mut subtree_nodes: HashMap<_, _> = DescendantNodesIter::new(self, Some(&node))
+        let mut subtree_nodes: HashMap<_, _, P> = DescendantNodesIter::new(self, Some(&node))
             .map(
                 |Edge {
                      path_segment: _,
                      node,
-                 }| (node.id, Arc::clone(node)),
+                 }| (node.id, SharedPointer::clone(node)),
             )
             .collect();
         for node_id in subtree_nodes.keys() {
@@ -716,9 +813,10 @@ impl<T: PathTreeTypes> PathTree<T> {
         update_children(&mut self.nodes, parent_node_id, |children| {
             children.remove_mut(child_path_segment.borrow());
         });
-        let mut subtree_root_node = Arc::unwrap_or_clone(node);
+        let mut subtree_root_node =
+            SharedPointer::try_unwrap(node).unwrap_or_else(|node| TreeNode::clone(&node));
         subtree_root_node.parent = None;
-        subtree_nodes.insert_mut(node_id, Arc::new(subtree_root_node));
+        subtree_nodes.insert_mut(node_id, SharedPointer::new(subtree_root_node));
         let removed_subtree = Self {
             root_node_id: node_id,
             nodes: subtree_nodes,
@@ -759,7 +857,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         parent_node_id: T::NodeId,
         child_path_segment: &T::PathSegment,
         subtree: Self,
-    ) -> Result<T::NodeId, InsertSubtreeError<T>> {
+    ) -> Result<T::NodeId, InsertSubtreeError<T, P>> {
         let Some(parent_node) = self.lookup_node(parent_node_id) else {
             return Err(InsertSubtreeError::ParentNotFound { subtree });
         };
@@ -794,7 +892,7 @@ impl<T: PathTreeTypes> PathTree<T> {
             |node_id: T::NodeId| new_node_ids.get(&node_id).copied().unwrap_or(node_id);
         for node in nodes.values() {
             let node = node.clone_with_node_ids(map_node_id);
-            self.nodes.insert_mut(node.id, Arc::new(node));
+            self.nodes.insert_mut(node.id, SharedPointer::new(node));
         }
         let child_node_id = map_node_id(root_node_id);
         self.attach_child_node(parent_node_id, child_path_segment, child_node_id);
@@ -804,7 +902,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// Retain only the nodes that match the given predicate.
     ///
     /// The root node is always retained and cannot be removed.
-    pub fn retain_nodes(&mut self, mut predicate: impl FnMut(&TreeNode<T>) -> bool) {
+    pub fn retain_nodes(&mut self, mut predicate: impl FnMut(&TreeNode<T, P>) -> bool) {
         // Iterating over all nodes is cheaper than traversing the tree structure, which
         // requires a lookup for each node.
         let node_ids_to_remove = self
@@ -820,7 +918,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     }
 
     /// All nodes in no particular order.
-    pub fn nodes(&self) -> impl ExactSizeIterator<Item = &Arc<TreeNode<T>>> {
+    pub fn nodes(&self) -> impl ExactSizeIterator<Item = &SharedPointer<TreeNode<T, P>, P>> {
         self.nodes.values()
     }
 
@@ -853,7 +951,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// In arbitrary but stable ordering.
     ///
     /// The iterator is empty if the tree does not contain the node.
-    pub fn child_nodes(&self, node_id: T::NodeId) -> impl Iterator<Item = Edge<'_, T>> {
+    pub fn child_nodes(&self, node_id: T::NodeId) -> impl Iterator<Item = Edge<'_, T, P>> {
         self.lookup_node(node_id)
             .into_iter()
             .flat_map(|node| node.children())
@@ -869,7 +967,10 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// nodes in bottom-up order, i.e. the root node is returned last.
     ///
     /// The iterator is empty if the tree does not contain the node.
-    pub fn ancestor_nodes(&self, node_id: T::NodeId) -> impl Iterator<Item = Edge<'_, T>> + Clone {
+    pub fn ancestor_nodes(
+        &self,
+        node_id: T::NodeId,
+    ) -> impl Iterator<Item = Edge<'_, T, P>> + Clone {
         let mut child_node = self.lookup_node(node_id);
         std::iter::from_fn(move || {
             let (path_segment, parent_node_id) = child_node?.parent()?;
@@ -887,7 +988,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// nodes are guaranteed to be visited before their children.
     ///
     /// The iterator is empty if the tree does not contain the node.
-    pub fn descendant_nodes(&self, node_id: T::NodeId) -> impl Iterator<Item = Edge<'_, T>> {
+    pub fn descendant_nodes(&self, node_id: T::NodeId) -> impl Iterator<Item = Edge<'_, T, P>> {
         DescendantNodesIter::new(self, self.lookup_node(node_id).map(AsRef::as_ref))
     }
 }
@@ -900,10 +1001,10 @@ impl<T: PathTreeTypes> PathTree<T> {
 ///
 /// Fails if the type of the new value is incompatible with the
 /// current value type of the node, depending on its children.
-fn try_clone_content_with_value<T: PathTreeTypes>(
-    content: &NodeContent<T>,
+fn try_clone_content_with_value<T: PathTreeTypes, P: SharedPointerKind>(
+    content: &NodeContent<T, P>,
     new_value: NodeValueOf<T>,
-) -> Result<NodeContent<T>, SetValueError<T>> {
+) -> Result<NodeContent<T, P>, SetValueError<T>> {
     match (content, new_value) {
         // Remains an inner node with the current children and the new value.
         (NodeContent::Inner(InnerNode { children, value: _ }), NodeValue::Inner(value)) => {
@@ -927,14 +1028,14 @@ fn try_clone_content_with_value<T: PathTreeTypes>(
 ///
 /// Modifies the node in place if it is not shared. Otherwise the node is cloned,
 /// i.e. nodes that are referenced from elsewhere never change.
-fn update_children<T: PathTreeTypes>(
-    nodes: &mut HashMap<T::NodeId, Arc<TreeNode<T>>>,
+fn update_children<T: PathTreeTypes, P: SharedPointerKind>(
+    nodes: &mut HashMap<T::NodeId, SharedPointer<TreeNode<T, P>, P>, P>,
     parent_node_id: T::NodeId,
-    update: impl FnOnce(&mut HashMap<T::PathSegmentOwned, T::NodeId>),
+    update: impl FnOnce(&mut HashMap<T::PathSegmentOwned, T::NodeId, P>),
 ) {
     let parent_node = nodes.get_mut(&parent_node_id).expect("parent node exists");
     let NodeContent::Inner(InnerNode { children, value: _ }) =
-        &mut Arc::make_mut(parent_node).content
+        &mut SharedPointer::make_mut(parent_node).content
     else {
         unreachable!("parent node is an inner node");
     };

@@ -54,6 +54,6 @@ jobs:
       - name: Run tests
         run: cargo test --locked --workspace
 
-      # Includes "expensive-debug-assertions".
+      # Includes "sync" and "expensive-debug-assertions".
       - name: Run tests (all features)
         run: cargo test --locked --workspace --all-features

@@ -3,6 +3,8 @@
 
 use std::borrow::Borrow as _;
 
+use archery::{RcK, SharedPointerKind};
+
 use crate::{Edge, HashMap, PathTree, PathTreeTypes, edge::ParentLink};
 
 /// Value of either an inner or a leaf node.
@@ -35,8 +37,8 @@ impl<I, L> NodeValue<I, L> {
 }
 
 /// Immutable node in the tree.
-#[derive(Debug, Clone)]
-pub struct TreeNode<T: PathTreeTypes> {
+#[derive(Debug)]
+pub struct TreeNode<T: PathTreeTypes, P: SharedPointerKind = RcK> {
     pub(crate) id: T::NodeId,
 
     /// Link to the parent node.
@@ -44,10 +46,26 @@ pub struct TreeNode<T: PathTreeTypes> {
     /// Must be `None` for the root node and `Some` for all other nodes.
     pub(crate) parent: Option<ParentLink<T>>,
 
-    pub(crate) content: NodeContent<T>,
+    pub(crate) content: NodeContent<T, P>,
 }
 
-impl<T: PathTreeTypes> TreeNode<T> {
+// Not derived to avoid the bound `P: Clone`.
+impl<T: PathTreeTypes, P: SharedPointerKind> Clone for TreeNode<T, P> {
+    fn clone(&self) -> Self {
+        let Self {
+            id,
+            parent,
+            content,
+        } = self;
+        Self {
+            id: *id,
+            parent: parent.clone(),
+            content: content.clone(),
+        }
+    }
+}
+
+impl<T: PathTreeTypes, P: SharedPointerKind> TreeNode<T, P> {
     /// Identifier for direct lookup.
     #[must_use]
     pub const fn id(&self) -> T::NodeId {
@@ -139,13 +157,23 @@ impl<T: PathTreeTypes> TreeNode<T> {
 }
 
 /// The value and the children of a node.
-#[derive(Debug, Clone)]
-pub(crate) enum NodeContent<T: PathTreeTypes> {
-    Inner(InnerNode<T>),
+#[derive(Debug)]
+pub(crate) enum NodeContent<T: PathTreeTypes, P: SharedPointerKind> {
+    Inner(InnerNode<T, P>),
     Leaf(T::LeafValue),
 }
 
-impl<T: PathTreeTypes> NodeContent<T> {
+// Not derived to avoid the bound `P: Clone`.
+impl<T: PathTreeTypes, P: SharedPointerKind> Clone for NodeContent<T, P> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Inner(inner_node) => Self::Inner(inner_node.clone()),
+            Self::Leaf(value) => Self::Leaf(value.clone()),
+        }
+    }
+}
+
+impl<T: PathTreeTypes, P: SharedPointerKind> NodeContent<T, P> {
     pub(crate) fn from_value_without_children(value: NodeValueOf<T>) -> Self {
         match value {
             NodeValue::Inner(value) => Self::Inner(InnerNode::new(value)),
@@ -154,13 +182,24 @@ impl<T: PathTreeTypes> NodeContent<T> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct InnerNode<T: PathTreeTypes> {
-    pub(crate) children: HashMap<T::PathSegmentOwned, T::NodeId>,
+#[derive(Debug)]
+pub(crate) struct InnerNode<T: PathTreeTypes, P: SharedPointerKind> {
+    pub(crate) children: HashMap<T::PathSegmentOwned, T::NodeId, P>,
     pub(crate) value: T::InnerValue,
 }
 
-impl<T: PathTreeTypes> InnerNode<T> {
+// Not derived to avoid the bound `P: Clone`.
+impl<T: PathTreeTypes, P: SharedPointerKind> Clone for InnerNode<T, P> {
+    fn clone(&self) -> Self {
+        let Self { children, value } = self;
+        Self {
+            children: children.clone(),
+            value: value.clone(),
+        }
+    }
+}
+
+impl<T: PathTreeTypes, P: SharedPointerKind> InnerNode<T, P> {
     /// Create an empty inner node with no children
     pub(crate) fn new(value: T::InnerValue) -> Self {
         Self {
@@ -176,16 +215,16 @@ impl<T: PathTreeTypes> InnerNode<T> {
 
 /// Depth-first iterator over descendants of a node.
 #[derive(Debug)]
-pub(crate) struct DescendantNodesIter<'a, T: PathTreeTypes> {
-    tree: &'a PathTree<T>,
+pub(crate) struct DescendantNodesIter<'a, T: PathTreeTypes, P: SharedPointerKind> {
+    tree: &'a PathTree<T, P>,
     children_stack: Vec<(&'a T::PathSegment, T::NodeId)>,
 }
 
-impl<'a, T: PathTreeTypes> DescendantNodesIter<'a, T> {
+impl<'a, T: PathTreeTypes, P: SharedPointerKind> DescendantNodesIter<'a, T, P> {
     /// Create a new iterator over all descendants of the given node.
     ///
     /// All descendants of the node must exist in the tree, but not the node itself.
-    pub(crate) fn new(tree: &'a PathTree<T>, node: Option<&'a TreeNode<T>>) -> Self {
+    pub(crate) fn new(tree: &'a PathTree<T, P>, node: Option<&'a TreeNode<T, P>>) -> Self {
         let mut iter = Self {
             tree,
             children_stack: Vec::new(),
@@ -196,7 +235,7 @@ impl<'a, T: PathTreeTypes> DescendantNodesIter<'a, T> {
         iter
     }
 
-    fn push_children(&mut self, node: &'a TreeNode<T>) {
+    fn push_children(&mut self, node: &'a TreeNode<T, P>) {
         let len_before = self.children_stack.len();
         self.children_stack.extend(node.children());
         // Reverse the order of children so that the first child ends up at the top of the stack.
@@ -204,8 +243,8 @@ impl<'a, T: PathTreeTypes> DescendantNodesIter<'a, T> {
     }
 }
 
-impl<'a, T: PathTreeTypes> Iterator for DescendantNodesIter<'a, T> {
-    type Item = Edge<'a, T>;
+impl<'a, T: PathTreeTypes, P: SharedPointerKind> Iterator for DescendantNodesIter<'a, T, P> {
+    type Item = Edge<'a, T, P>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let (path_segment, node_id) = self.children_stack.pop()?;

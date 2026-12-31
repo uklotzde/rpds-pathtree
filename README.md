@@ -11,12 +11,15 @@
 
 Immutable (persistent), path-addressable tree data structure.
 
-Trees are cheaply clonable and could be shared between threads.
+Trees are cheaply clonable. With the `"sync"` feature they could also be shared between threads.
 
 Based on the [`rpds`](https://crates.io/crates/rpds) crate.
 
 ## Feature Flags
 
+- `"sync"`: Provides `PathTreeSync`, which uses atomic reference counting (`Arc`) and could be
+  shared between threads. The default `PathTree` uses the faster, non-atomic `Rc` and is not
+  affected by this feature.
 - `"expensive-debug-assertions"`: Enables additional debug assertions that may severely impact the
   runtime performance.
 

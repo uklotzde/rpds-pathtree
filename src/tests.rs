@@ -5,8 +5,9 @@ use std::{
     borrow::Cow,
     hash::{Hash, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
 };
+
+use archery::SharedPointer;
 
 use crate::{
     Edge, InsertSubtreeError, InsertedOrUpdated, LeafNodeConflict, MoveNodeError, NodeMoved,
@@ -114,18 +115,47 @@ impl crate::PathTreeTypes for PathTreeTypes {
     }
 }
 
-type PathTree = crate::PathTree<PathTreeTypes>;
+// Both kinds of pointers are covered by running the tests with and without "sync".
+#[cfg(not(feature = "sync"))]
+type PtrKind = crate::RcK;
+#[cfg(feature = "sync")]
+type PtrKind = crate::ArcTK;
+
+type PathTree = crate::PathTree<PathTreeTypes, PtrKind>;
+type TreeNode = crate::TreeNode<PathTreeTypes, PtrKind>;
 type NodeValue = crate::NodeValueOf<PathTreeTypes>;
 
 // <https://github.com/rust-lang/api-guidelines/issues/223#issuecomment-683346783>
+#[cfg(feature = "sync")]
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
-    let _ = assert_send_sync::<PathTree>;
+    let _ = assert_send_sync::<crate::PathTreeSync<PathTreeTypes>>;
 };
 
 #[test]
+fn new_uses_rc_by_default() {
+    let path_tree: crate::PathTree<PathTreeTypes, crate::RcK> =
+        crate::PathTree::new(Default::default(), NodeValue::Leaf(1));
+    assert_eq!(Some(&1), path_tree.root_node().value().leaf());
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn share_snapshot_between_threads() {
+    let mut path_tree =
+        crate::PathTreeSync::<PathTreeTypes>::new_sync(Default::default(), NodeValue::Leaf(1));
+    let snapshot = path_tree.clone();
+    let thread = std::thread::spawn(move || snapshot.root_node().value().leaf().copied());
+    path_tree
+        .set_value(path_tree.root_node_id(), NodeValue::Leaf(2))
+        .unwrap();
+    assert_eq!(Some(1), thread.join().unwrap());
+    assert_eq!(Some(&2), path_tree.root_node().value().leaf());
+}
+
+#[test]
 fn single_leaf_node() {
-    let mut path_tree = PathTree::new(Default::default(), NodeValue::Leaf(23));
+    let mut path_tree = PathTree::new_with_ptr_kind(Default::default(), NodeValue::Leaf(23));
 
     assert_eq!(1, path_tree.nodes_count().get());
     assert_eq!(
@@ -217,7 +247,7 @@ fn single_leaf_node() {
 #[test]
 #[expect(clippy::too_many_lines, reason = "sequential test scenario")]
 fn multiple_nodes() {
-    let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-23));
+    let mut path_tree = PathTree::new_with_ptr_kind(Default::default(), NodeValue::Inner(-23));
 
     assert_eq!(1, path_tree.nodes_count().get());
     assert_eq!(
@@ -403,8 +433,8 @@ fn multiple_nodes() {
 /// Verifies the outcome of resolving a path.
 #[track_caller]
 fn assert_resolved(
-    resolved: &NodePathResolved<'_, PathTreeTypes>,
-    expected_node: &Arc<crate::TreeNode<PathTreeTypes>>,
+    resolved: &NodePathResolved<'_, PathTreeTypes, PtrKind>,
+    expected_node: &SharedPointer<TreeNode, PtrKind>,
     expected_matched_segments: usize,
     expected_is_full: bool,
 ) {
@@ -413,7 +443,7 @@ fn assert_resolved(
         matched_segments,
         is_full,
     } = resolved;
-    assert!(Arc::ptr_eq(expected_node, node));
+    assert!(SharedPointer::ptr_eq(expected_node, node));
     assert_eq!(expected_matched_segments, *matched_segments);
     assert_eq!(expected_is_full, *is_full);
 }
@@ -545,7 +575,7 @@ fn resolve_relative_node_path() {
 
 #[test]
 fn set_value() {
-    let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-23));
+    let mut path_tree = PathTree::new_with_ptr_kind(Default::default(), NodeValue::Inner(-23));
 
     assert_eq!(1, path_tree.nodes_count().get());
     assert_eq!(
@@ -889,7 +919,10 @@ fn move_node_fails() {
     let [a_id, b_id, c_id, d_id, e_id] =
         ["/a", "/a/b", "/a/b/c", "/d", "/e"].map(|path| find_node(&path_tree, path).unwrap().id());
     path_tree.remove_subtree(e_id).unwrap();
-    let nodes_before = path_tree.nodes().map(Arc::clone).collect::<Vec<_>>();
+    let nodes_before = path_tree
+        .nodes()
+        .map(SharedPointer::clone)
+        .collect::<Vec<_>>();
 
     for (node_id, new_parent_node_id, expected_err) in [
         (e_id, root_id, MoveNodeError::NodeNotFound),
@@ -912,7 +945,7 @@ fn move_node_fails() {
 
 /// Creates a tree with the given leaf nodes and all their (inner) parent nodes.
 fn new_tree_with_leaf_nodes(leaf_paths: &[&str]) -> PathTree {
-    let mut path_tree = PathTree::new(Default::default(), NodeValue::Inner(-1));
+    let mut path_tree = PathTree::new_with_ptr_kind(Default::default(), NodeValue::Inner(-1));
     for (leaf_value, leaf_path) in leaf_paths.iter().enumerate() {
         path_tree
             .insert_or_update_node_value(
@@ -929,7 +962,7 @@ fn new_tree_with_leaf_nodes(leaf_paths: &[&str]) -> PathTree {
 fn find_node<'a>(
     path_tree: &'a PathTree,
     path: &str,
-) -> Option<&'a Arc<crate::TreeNode<PathTreeTypes>>> {
+) -> Option<&'a SharedPointer<TreeNode, PtrKind>> {
     path_tree.find_node(&SlashPath::new(Cow::Borrowed(path)))
 }
 
@@ -950,7 +983,7 @@ fn assert_all_nodes_reachable(path_tree: &PathTree) {
 }
 
 /// Verifies that the tree contains exactly the given nodes.
-fn assert_unchanged(path_tree: &PathTree, nodes: &[Arc<crate::TreeNode<PathTreeTypes>>]) {
+fn assert_unchanged(path_tree: &PathTree, nodes: &[SharedPointer<TreeNode, PtrKind>]) {
     assert_eq!(nodes.len(), path_tree.nodes_count().get());
     assert!(nodes.iter().all(|node| path_tree.contains_node(node)));
 }
@@ -998,7 +1031,10 @@ fn insert_subtree_fails() {
     let root_id = path_tree.root_node_id();
     let foo_id = find_node(&path_tree, "/foo").unwrap().id();
     let bar_id = find_node(&path_tree, "/bar").unwrap().id();
-    let nodes_before = path_tree.nodes().map(Arc::clone).collect::<Vec<_>>();
+    let nodes_before = path_tree
+        .nodes()
+        .map(SharedPointer::clone)
+        .collect::<Vec<_>>();
     let subtree = new_tree_with_leaf_nodes(&["/y"]);
 
     // The subtree is returned on error and could be reused.
@@ -1072,7 +1108,10 @@ fn assert_panics_unchanged(
     path_tree: &mut crate::PathTree<PredefinedNodeIdTypes>,
     operation: impl FnOnce(&mut crate::PathTree<PredefinedNodeIdTypes>),
 ) {
-    let nodes_before = path_tree.nodes().map(Arc::clone).collect::<Vec<_>>();
+    let nodes_before = path_tree
+        .nodes()
+        .map(SharedPointer::clone)
+        .collect::<Vec<_>>();
     assert!(catch_unwind(AssertUnwindSafe(|| operation(path_tree))).is_err());
     assert_eq!(nodes_before.len(), path_tree.nodes_count().get());
     assert!(
@@ -1126,7 +1165,7 @@ fn modify_tree_with_removed_node_fails() {
         path_tree.insert_subtree(
             removed_node_id,
             "a",
-            PathTree::new(Default::default(), NodeValue::Leaf(3)),
+            PathTree::new_with_ptr_kind(Default::default(), NodeValue::Leaf(3)),
         ),
         Err(InsertSubtreeError::ParentNotFound { subtree: _ })
     ));
@@ -1138,7 +1177,7 @@ fn modify_tree_with_removed_node_fails() {
 #[test]
 fn child_nodes() {
     let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar/x", "/foo/baz"]);
-    let foo = Arc::clone(find_node(&path_tree, "/foo").unwrap());
+    let foo = SharedPointer::clone(find_node(&path_tree, "/foo").unwrap());
 
     let mut children = path_tree
         .child_nodes(foo.id())
@@ -1169,7 +1208,7 @@ fn descendant_nodes() {
         path_tree
             .descendant_nodes(removed_node_id)
             .map(|Edge { path_segment, node }| {
-                assert!(Arc::ptr_eq(
+                assert!(SharedPointer::ptr_eq(
                     find_node(&path_tree, "/foo/bar").unwrap(),
                     node
                 ));
@@ -1203,7 +1242,7 @@ fn count_descendants_of_deep_tree() {
 #[test]
 fn resolve_relative_node_path_from_outdated_node() {
     let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar", "/foo/baz"]);
-    let outdated_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
+    let outdated_node = SharedPointer::clone(find_node(&path_tree, "/foo").unwrap());
     let renamed_node_id = find_node(&path_tree, "/foo/bar").unwrap().id();
     let removed_node_id = find_node(&path_tree, "/foo/baz").unwrap().id();
     path_tree
@@ -1234,8 +1273,8 @@ fn resolve_relative_node_path_from_outdated_node() {
 #[test]
 fn ancestors_of_outdated_nodes() {
     let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar"]);
-    let parent_node = Arc::clone(find_node(&path_tree, "/foo").unwrap());
-    let outdated_node = Arc::clone(find_node(&path_tree, "/foo/bar").unwrap());
+    let parent_node = SharedPointer::clone(find_node(&path_tree, "/foo").unwrap());
+    let outdated_node = SharedPointer::clone(find_node(&path_tree, "/foo/bar").unwrap());
     path_tree
         .move_node(outdated_node.id(), parent_node.id(), "renamed")
         .unwrap();
@@ -1260,7 +1299,7 @@ fn ancestors_of_outdated_nodes() {
 fn modifying_tree_does_not_affect_snapshots() {
     let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar", "/foo/baz"]);
     let snapshot = path_tree.clone();
-    let foo = Arc::clone(find_node(&path_tree, "/foo").unwrap());
+    let foo = SharedPointer::clone(find_node(&path_tree, "/foo").unwrap());
 
     // Add, rename, graft, and remove children of "/foo".
     path_tree
