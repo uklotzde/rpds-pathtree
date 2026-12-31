@@ -230,16 +230,9 @@ impl<'a, T: PathTreeTypes, P: SharedPointerKind> DescendantNodesIter<'a, T, P> {
             children_stack: Vec::new(),
         };
         if let Some(node) = node {
-            iter.push_children(node);
+            iter.children_stack.extend(node.children());
         }
         iter
-    }
-
-    fn push_children(&mut self, node: &'a TreeNode<T, P>) {
-        let len_before = self.children_stack.len();
-        self.children_stack.extend(node.children());
-        // Reverse the order of children so that the first child ends up at the top of the stack.
-        self.children_stack[len_before..].reverse();
     }
 }
 
@@ -249,7 +242,7 @@ impl<'a, T: PathTreeTypes, P: SharedPointerKind> Iterator for DescendantNodesIte
     fn next(&mut self) -> Option<Self::Item> {
         let (path_segment, node_id) = self.children_stack.pop()?;
         let node = self.tree.get_node(node_id);
-        self.push_children(node);
+        self.children_stack.extend(node.children());
         Some(Edge { path_segment, node })
     }
 }
