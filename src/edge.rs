@@ -31,12 +31,7 @@ impl<T: PathTreeTypes> PartialEq for HalfEdgeOwned<T> {
     }
 }
 
-impl<T: PathTreeTypes> Eq for HalfEdgeOwned<T>
-where
-    T::NodeId: Eq,
-    T::PathSegmentOwned: Eq,
-{
-}
+impl<T: PathTreeTypes> Eq for HalfEdgeOwned<T> {}
 
 /// Half-edge to another node in the tree.
 ///
@@ -64,12 +59,7 @@ impl<T: PathTreeTypes> PartialEq for HalfEdge<'_, T> {
     }
 }
 
-impl<T: PathTreeTypes> Eq for HalfEdge<'_, T>
-where
-    T::NodeId: Eq,
-    T::PathSegment: Eq,
-{
-}
+impl<T: PathTreeTypes> Eq for HalfEdge<'_, T> {}
 
 /// Half-edge to another node in the tree.
 ///

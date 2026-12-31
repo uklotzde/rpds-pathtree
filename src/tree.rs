@@ -287,7 +287,6 @@ impl<T: PathTreeTypes> PathTree<T> {
 
     /// Find a node by its path.
     #[must_use]
-    #[cfg_attr(debug_assertions, allow(clippy::missing_panics_doc))] // Never panics
     pub fn find_node<P>(&self, path: &P) -> Option<&Arc<TreeNode<T>>>
     where
         P: RootPath<T::PathSegment> + ?Sized,
@@ -310,7 +309,6 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// Returns the found node and the number of resolved path segments.
     #[must_use]
-    #[cfg_attr(debug_assertions, allow(clippy::missing_panics_doc))] // Never panics
     pub fn resolve_node_path<'a, P>(
         &'a self,
         path: &P,
@@ -336,10 +334,9 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// Returns the found node and the number of resolved path segments,
     /// counted from `start_node`.
     #[must_use]
-    #[cfg_attr(debug_assertions, allow(clippy::missing_panics_doc))] // Never panics
     pub fn resolve_relative_node_path<'a, P>(
         &'a self,
-        start_node: &'a Arc<TreeNode<T>>,
+        start_node: &Arc<TreeNode<T>>,
         path: &P,
         match_path: MatchNodePath,
     ) -> Option<NodePathResolved<'a, T>>
@@ -470,10 +467,10 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// with an inner node by calling `try_clone_leaf_into_inner_value`.
     ///
     /// Returns the updated parent node and the inserted/updated child node.
-    /// The parent node is `None` if the root node has been updated.
+    /// The parent node is `None` if it has not been updated, see
+    /// [`NodeInsertedOrUpdated::parent`].
     ///
     /// In case of an error, the new value is returned back to the caller.
-    #[allow(clippy::missing_panics_doc)] // Never panics
     pub fn insert_or_update_node_value<P>(
         &mut self,
         path: &P,
@@ -528,7 +525,6 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// Returns the updated parent node and the inserted/updated child node.
     ///
     /// In case of an error, the new value is returned back to the caller.
-    #[allow(clippy::missing_panics_doc)] // Never panics
     pub fn insert_or_update_child_node_value(
         &mut self,
         parent_node: &Arc<TreeNode<T>>,
@@ -680,7 +676,6 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// The node is identified by its id, i.e. the given node might be outdated.
     /// Fails with [`UpdateNodeValueError::NodeNotFound`] if the tree does not
     /// contain a node with this id.
-    #[allow(clippy::missing_panics_doc)] // Never panics
     pub fn update_node_value(
         &mut self,
         node: &Arc<TreeNode<T>>,
@@ -708,7 +703,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// Returns the removed subtree or `None` if unchanged.
     /// The node ids in the removed subtree remain unchanged.
-    #[allow(clippy::missing_panics_doc)] // Never panics
+    #[expect(clippy::missing_panics_doc, reason = "never panics")]
     pub fn remove_subtree_by_id(&mut self, node_id: T::NodeId) -> Option<SubtreeRemoved<T>> {
         if node_id == self.root_node_id {
             // Cannot remove the root node.
@@ -729,7 +724,11 @@ impl<T: PathTreeTypes> PathTree<T> {
             let removed = self.nodes.remove_mut(node_id);
             debug_assert!(removed);
         }
-        let TreeNode { id, parent, node } = Arc::unwrap_or_clone(node);
+        let TreeNode {
+            id: _,
+            parent,
+            node,
+        } = Arc::unwrap_or_clone(node);
         let HalfEdgeOwned {
             path_segment: child_path_segment,
             node_id: parent_node_id,
@@ -739,12 +738,8 @@ impl<T: PathTreeTypes> PathTree<T> {
         let new_parent_node = update_children(&mut self.nodes, parent_node_id, |children| {
             children.remove_mut(child_path_segment.borrow());
         });
-        // The tree is now back in a consistent state and we can use the public API again.
-        let nodes_count_after = self.nodes_count();
-        debug_assert!(nodes_count_before >= nodes_count_after);
-        let removed_nodes_count = nodes_count_before.get() - nodes_count_after.get();
         let subtree_root_node = Arc::new(TreeNode {
-            id,
+            id: node_id,
             parent: None,
             node,
         });
@@ -754,7 +749,11 @@ impl<T: PathTreeTypes> PathTree<T> {
             nodes: subtree_nodes,
             new_node_id: self.new_node_id.clone(),
         };
-        debug_assert_eq!(removed_nodes_count, removed_subtree.nodes_count().get());
+        // Both trees are now in a consistent state.
+        debug_assert_eq!(
+            nodes_count_before.get(),
+            self.nodes_count().get() + removed_subtree.nodes_count().get()
+        );
         Some(SubtreeRemoved {
             parent_node: new_parent_node,
             child_path_segment,
@@ -785,7 +784,7 @@ impl<T: PathTreeTypes> PathTree<T> {
     ///
     /// In case of an error, the value of the subtree's root node is returned
     /// back to the caller.
-    #[allow(clippy::missing_panics_doc)] // Never panics
+    #[expect(clippy::missing_panics_doc, reason = "never panics")]
     pub fn insert_or_replace_subtree(
         &mut self,
         parent_node: &Arc<TreeNode<T>>,
@@ -921,7 +920,6 @@ impl<T: PathTreeTypes> PathTree<T> {
     /// are enabled.
     #[must_use]
     pub fn nodes_count(&self) -> NonZeroUsize {
-        debug_assert!(!self.nodes.is_empty());
         let nodes_count = self.nodes.size();
         #[cfg(feature = "expensive-debug-assertions")]
         {
@@ -934,7 +932,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         }
         // SAFETY: A tree always contains at least a root node.
         debug_assert!(nodes_count > 0);
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code, reason = "a tree is never empty")]
         unsafe {
             NonZeroUsize::new_unchecked(nodes_count)
         }
@@ -1051,7 +1049,7 @@ impl<'a, T: PathTreeTypes> AncestorTreeNodeIter<'a, T> {
     /// The node is identified by its id, i.e. the given node might be outdated.
     /// The iterator is empty if the tree does not contain a node with this id.
     #[must_use]
-    pub fn new(tree: &'a PathTree<T>, node: &'a Arc<TreeNode<T>>) -> Self {
+    pub fn new(tree: &'a PathTree<T>, node: &Arc<TreeNode<T>>) -> Self {
         Self {
             tree,
             next_node: tree.lookup_current_node(node),
