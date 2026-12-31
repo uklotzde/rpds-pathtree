@@ -270,6 +270,21 @@ impl<T: PathTreeTypes> PathTree<T> {
         self.nodes.get(&id).expect("node exists")
     }
 
+    /// Find a child node by its path segment.
+    ///
+    /// The parent node must not be outdated.
+    fn find_child_node(
+        &self,
+        parent_node: &TreeNode<T>,
+        path_segment: &T::PathSegment,
+    ) -> Option<&Arc<TreeNode<T>>> {
+        let child_node = self.get_node(parent_node.node.find_child(path_segment)?);
+        debug_assert!(child_node.parent.as_ref().is_some_and(|parent| {
+            parent.node_id == parent_node.id && parent.path_segment.borrow() == path_segment
+        }));
+        Some(child_node)
+    }
+
     /// Find a node by its path.
     #[must_use]
     #[cfg_attr(debug_assertions, allow(clippy::missing_panics_doc))] // Never panics
@@ -278,15 +293,10 @@ impl<T: PathTreeTypes> PathTree<T> {
         P: RootPath<T::PathSegment> + ?Sized,
     {
         self.resolve_node_path(path, MatchNodePath::Full).map(
-            |NodePathResolved { node, matched_path }| {
-                debug_assert_eq!(
-                    matched_path,
-                    NodePathMatched::Full {
-                        number_of_segments: path.segments().count()
-                    }
-                );
-                node
-            },
+            |NodePathResolved {
+                 node,
+                 matched_path: _,
+             }| node,
         )
     }
 
@@ -354,7 +364,7 @@ impl<T: PathTreeTypes> PathTree<T> {
         let mut number_of_matched_path_segments = 0;
         for path_segment in path.segments() {
             debug_assert!(!path_segment.is_empty());
-            let Some(child_node_id) = last_visited_node.node.find_child(path_segment) else {
+            let Some(child_node) = self.find_child_node(last_visited_node, path_segment) else {
                 // Path segment mismatch or path is too long, i.e. the remaining
                 // path segments could not be resolved.
                 return match match_path {
@@ -373,17 +383,8 @@ impl<T: PathTreeTypes> PathTree<T> {
                     }
                 };
             };
-            last_visited_node = self.get_node(child_node_id);
+            last_visited_node = child_node;
             number_of_matched_path_segments += 1;
-            debug_assert_eq!(
-                path_segment,
-                last_visited_node
-                    .parent
-                    .as_ref()
-                    .expect("has parent")
-                    .path_segment
-                    .borrow()
-            );
         }
         debug_assert_eq!(number_of_matched_path_segments, path.segments().count());
         Some(NodePathResolved {
