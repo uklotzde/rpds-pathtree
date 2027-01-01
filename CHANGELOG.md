@@ -12,6 +12,8 @@ Changes before 0.15.0 are only documented by the Git history.
 
 ## [Unreleased]
 
+## [0.15.1] - 2027-01-01
+
 ### Added
 
 - `PathTree::rename_child()` for renaming a child node that is identified by its parent node and its
@@ -83,5 +85,6 @@ This release re-designs the public API. Most code that uses this crate needs to 
   normalizing it, silently corrupted the tree. This now panics before any affected node is inserted
   or moved.
 
-[Unreleased]: https://github.com/uklotzde/rpds-pathtree/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/uklotzde/rpds-pathtree/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/uklotzde/rpds-pathtree/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/uklotzde/rpds-pathtree/compare/v0.14.0...v0.15.0
