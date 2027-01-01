@@ -12,7 +12,8 @@ use archery::{SharedPointer, SharedPointerKind};
 
 use crate::{
     Edge, InsertSubtreeError, InsertedOrUpdated, LeafNodeConflict, MoveNodeError, NodeMoved,
-    NodePathResolved, RootPath, SegmentedPath, SetChildError, SetValueError, SubtreeRemoved,
+    NodePathResolved, RenameChildError, ReplaceSubtreeError, RootPath, SegmentedPath,
+    SetChildError, SetValueError, SubtreeRemoved, SubtreeReplaced,
 };
 
 /// A lazy path implementation for testing.
@@ -560,6 +561,71 @@ fn rename_node() {
     assert_all_nodes_reachable(&path_tree);
 }
 
+#[test]
+fn rename_child() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/bar/x", "/foo/baz/y"]);
+    let snapshot = path_tree.clone();
+    let foo_id = find_node_id(&path_tree, "/foo");
+    let bar_id = find_node_id(&path_tree, "/foo/bar");
+    let other_id = find_node_id(&path_tree, "/foo/baz");
+
+    // Rename to a vacant path segment and then to the same path segment again.
+    for old_path_segment in ["bar", "bar2"] {
+        let NodeMoved { replaced_subtree } = path_tree
+            .rename_child(foo_id, old_path_segment, "bar2")
+            .unwrap();
+        assert!(replaced_subtree.is_none());
+        assert!(find_node(&path_tree, "/foo/bar").is_none());
+        assert_eq!(bar_id, find_node_id(&path_tree, "/foo/bar2"));
+        assert!(find_node(&path_tree, "/foo/bar2/x").is_some());
+        assert_eq!(6, path_tree.nodes_count().get());
+        assert_all_nodes_reachable(&path_tree);
+    }
+
+    // Replace a sibling.
+    let NodeMoved { replaced_subtree } = path_tree.rename_child(foo_id, "bar2", "baz").unwrap();
+    let replaced_subtree = replaced_subtree.unwrap();
+    assert_eq!(other_id, replaced_subtree.root_node_id());
+    assert!(find_node(&replaced_subtree, "/y").is_some());
+    assert_all_nodes_reachable(&replaced_subtree);
+    assert_eq!(bar_id, find_node_id(&path_tree, "/foo/baz"));
+    assert!(find_node(&path_tree, "/foo/baz/x").is_some());
+    assert_eq!(4, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+
+    // The snapshot is not affected.
+    assert_eq!(bar_id, find_node_id(&snapshot, "/foo/bar"));
+    assert_eq!(other_id, find_node_id(&snapshot, "/foo/baz"));
+    assert_all_nodes_reachable(&snapshot);
+}
+
+#[test]
+fn rename_child_fails() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/a/b", "/c", "/d"]);
+    let root_id = path_tree.root_node_id();
+    let [c_id, d_id] = ["/c", "/d"].map(|path| find_node_id(&path_tree, path));
+    path_tree.remove_subtree(d_id).unwrap();
+    let snapshot = path_tree.clone();
+
+    for (parent_node_id, old_path_segment, expected_err) in [
+        (d_id, "a", RenameChildError::ParentNotFound),
+        (c_id, "a", RenameChildError::ParentIsLeaf),
+        (root_id, "b", RenameChildError::ChildNotFound),
+        (root_id, "d", RenameChildError::ChildNotFound),
+    ] {
+        // Both a vacant and an occupied path segment.
+        for new_path_segment in ["x", "a"] {
+            assert_eq!(
+                expected_err,
+                path_tree
+                    .rename_child(parent_node_id, old_path_segment, new_path_segment)
+                    .unwrap_err()
+            );
+            assert_unchanged(&path_tree, &snapshot);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CaseInsensitive(&'static str);
 
@@ -844,6 +910,88 @@ fn insert_subtree_fails() {
     assert_all_nodes_reachable(&path_tree);
 }
 
+#[test]
+fn replace_subtree() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo/x/y", "/bar"]);
+    let snapshot = path_tree.clone();
+    let root_id = path_tree.root_node_id();
+    let foo_id = find_node_id(&path_tree, "/foo");
+    let y_id = find_node_id(&path_tree, "/foo/x/y");
+    let subtree = new_tree_with_leaf_nodes(&["/a/b"]);
+
+    // Insert at a vacant path segment.
+    let SubtreeReplaced {
+        child_node_id,
+        replaced_subtree,
+    } = path_tree
+        .replace_subtree(root_id, "baz", subtree.clone())
+        .unwrap();
+    assert!(replaced_subtree.is_none());
+    assert_eq!(child_node_id, find_node_id(&path_tree, "/baz"));
+    assert!(find_node(&path_tree, "/baz/a/b").is_some());
+    assert_eq!(8, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+
+    // Replace an inner node with children.
+    let SubtreeReplaced {
+        child_node_id,
+        replaced_subtree,
+    } = path_tree.replace_subtree(root_id, "foo", subtree).unwrap();
+    let replaced_subtree = replaced_subtree.unwrap();
+    assert_eq!(foo_id, replaced_subtree.root_node_id());
+    assert_eq!(y_id, find_node_id(&replaced_subtree, "/x/y"));
+    assert_eq!(3, replaced_subtree.nodes_count().get());
+    assert_all_nodes_reachable(&replaced_subtree);
+    assert_ne!(foo_id, child_node_id);
+    assert_eq!(child_node_id, find_node_id(&path_tree, "/foo"));
+    assert!(find_node(&path_tree, "/foo/a/b").is_some());
+    assert!(find_node(&path_tree, "/foo/x").is_none());
+    assert_eq!(8, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+
+    // Replace a leaf node with the subtree that has been replaced before.
+    let SubtreeReplaced {
+        child_node_id: _,
+        replaced_subtree,
+    } = path_tree
+        .replace_subtree(root_id, "bar", replaced_subtree)
+        .unwrap();
+    assert_eq!(1, replaced_subtree.unwrap().nodes_count().get());
+    assert!(find_node(&path_tree, "/bar/x/y").is_some());
+    assert_eq!(10, path_tree.nodes_count().get());
+    assert_all_nodes_reachable(&path_tree);
+
+    // The snapshot is not affected.
+    assert_eq!(y_id, find_node_id(&snapshot, "/foo/x/y"));
+    assert_eq!(5, snapshot.nodes_count().get());
+    assert_all_nodes_reachable(&snapshot);
+}
+
+#[test]
+fn replace_subtree_fails() {
+    let mut path_tree = new_tree_with_leaf_nodes(&["/foo", "/bar"]);
+    let foo_id = find_node_id(&path_tree, "/foo");
+    let removed_id = find_node_id(&path_tree, "/bar");
+    path_tree.remove_subtree(removed_id).unwrap();
+    let snapshot = path_tree.clone();
+    let subtree = new_tree_with_leaf_nodes(&["/y"]);
+    let subtree_snapshot = subtree.clone();
+
+    // The subtree is returned on error and could be reused.
+    let Err(ReplaceSubtreeError::ParentNotFound { subtree }) =
+        path_tree.replace_subtree(removed_id, "a", subtree)
+    else {
+        panic!("parent does not exist");
+    };
+    let Err(ReplaceSubtreeError::ParentIsLeaf { subtree }) =
+        path_tree.replace_subtree(foo_id, "a", subtree)
+    else {
+        panic!("parent is a leaf node");
+    };
+    assert_unchanged(&subtree, &subtree_snapshot);
+    assert_unchanged(&path_tree, &snapshot);
+}
+
 /// Generates the given ids in reverse order.
 #[derive(Debug, Clone)]
 struct PredefinedNodeIds(Vec<usize>);
@@ -916,6 +1064,19 @@ fn insert_subtree_panics_if_new_node_ids_are_not_unique() {
     }
 }
 
+#[test]
+fn replace_subtree_panics_if_new_node_ids_are_not_unique() {
+    let subtree = new_tree_with_predefined_node_ids(vec![]);
+    // Either the id of the replaced node or the same new id twice.
+    for new_node_ids in [vec![1, 2], vec![2, 2]] {
+        let mut path_tree = new_tree_with_predefined_node_ids(new_node_ids);
+        let subtree = subtree.clone();
+        assert_panics_unchanged(&mut path_tree, |path_tree| {
+            drop(path_tree.replace_subtree(0, "a", subtree));
+        });
+    }
+}
+
 /// Violates the contract of `path_segment_to_owned()` for path segments that are
 /// not lowercase.
 #[derive(Debug, Clone)]
@@ -981,6 +1142,16 @@ fn move_node_panics_if_owned_path_segment_differs() {
 }
 
 #[test]
+fn rename_child_panics_if_owned_path_segment_differs() {
+    let (mut path_tree, _) = new_tree_with_lowercase_path_segments();
+    let root_id = path_tree.root_node_id();
+
+    assert_panics_unchanged(&mut path_tree, |path_tree| {
+        drop(path_tree.rename_child(root_id, "foo", "Baz"));
+    });
+}
+
+#[test]
 fn insert_subtree_panics_if_owned_path_segment_differs() {
     let (mut path_tree, [foo_id, _]) = new_tree_with_lowercase_path_segments();
     let subtree = path_tree.clone();
@@ -990,6 +1161,20 @@ fn insert_subtree_panics_if_owned_path_segment_differs() {
         let subtree = subtree.clone();
         assert_panics_unchanged(&mut path_tree, |path_tree| {
             drop(path_tree.insert_subtree(foo_id, path_segment, subtree));
+        });
+    }
+}
+
+#[test]
+fn replace_subtree_panics_if_owned_path_segment_differs() {
+    let (mut path_tree, [foo_id, _]) = new_tree_with_lowercase_path_segments();
+    let subtree = path_tree.clone();
+
+    // Both an occupied and a vacant path segment after the conversion.
+    for path_segment in ["Bar", "Baz"] {
+        let subtree = subtree.clone();
+        assert_panics_unchanged(&mut path_tree, |path_tree| {
+            drop(path_tree.replace_subtree(foo_id, path_segment, subtree));
         });
     }
 }

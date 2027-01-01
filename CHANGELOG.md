@@ -12,6 +12,13 @@ Changes before 0.15.0 are only documented by the Git history.
 
 ## [Unreleased]
 
+### Added
+
+- `PathTree::rename_child()` for renaming a child node that is identified by its parent node and its
+  current path segment.
+- `PathTree::replace_subtree()` for inserting a subtree that replaces an existing child node. The
+  replaced subtree is returned.
+
 ## [0.15.0] - 2026-12-31
 
 This release re-designs the public API. Most code that uses this crate needs to be adapted.

@@ -124,6 +124,20 @@ pub enum MoveNodeError {
     OwnSubtree,
 }
 
+/// Error when renaming a child node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, Error)]
+pub enum RenameChildError {
+    /// The parent node does not exist in the tree (anymore).
+    #[display("parent node not found")]
+    ParentNotFound,
+    /// The parent node is a leaf node.
+    #[display("parent node is a leaf node")]
+    ParentIsLeaf,
+    /// The parent node does not contain a child node with the old path segment.
+    #[display("child node not found")]
+    ChildNotFound,
+}
+
 /// Error when inserting a subtree.
 ///
 /// Returns the subtree back to the caller.
@@ -145,6 +159,23 @@ where
         child_node_id: T::NodeId,
         subtree: PathTree<T, P>,
     },
+}
+
+/// Error when inserting or replacing a subtree.
+///
+/// Returns the subtree back to the caller.
+#[derive(Debug, Display, Error)]
+pub enum ReplaceSubtreeError<T, P = RcK>
+where
+    T: PathTreeTypes,
+    P: SharedPointerKind,
+{
+    /// The parent node does not exist in the tree (anymore).
+    #[display("parent node not found")]
+    ParentNotFound { subtree: PathTree<T, P> },
+    /// The parent node is a leaf node.
+    #[display("parent node is a leaf node")]
+    ParentIsLeaf { subtree: PathTree<T, P> },
 }
 
 /// The id of a node that has either been inserted or updated.
@@ -182,6 +213,39 @@ impl<T: PathTreeTypes, P: SharedPointerKind> Clone for NodeMoved<T, P> {
     fn clone(&self) -> Self {
         let Self { replaced_subtree } = self;
         Self {
+            replaced_subtree: replaced_subtree.clone(),
+        }
+    }
+}
+
+/// Return type when inserting or replacing a subtree.
+#[derive(Debug)]
+pub struct SubtreeReplaced<T, P = RcK>
+where
+    T: PathTreeTypes,
+    P: SharedPointerKind,
+{
+    /// The id of the inserted child node.
+    ///
+    /// The former root node of the inserted subtree.
+    pub child_node_id: T::NodeId,
+
+    /// Replaced subtree.
+    ///
+    /// A new tree built from the child node that has previously been located at
+    /// the same path and all its descendants.
+    pub replaced_subtree: Option<PathTree<T, P>>,
+}
+
+// Not derived to avoid the bound `P: Clone`.
+impl<T: PathTreeTypes, P: SharedPointerKind> Clone for SubtreeReplaced<T, P> {
+    fn clone(&self) -> Self {
+        let Self {
+            child_node_id,
+            replaced_subtree,
+        } = self;
+        Self {
+            child_node_id: *child_node_id,
             replaced_subtree: replaced_subtree.clone(),
         }
     }
@@ -707,13 +771,44 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
 
     /// Connect a node with its new parent node.
     ///
-    /// Both nodes must exist, the parent node must be an inner node, and the
-    /// path segment must be vacant.
-    fn attach_child_node(&mut self, parent_link: ParentLink<T>, child_node_id: T::NodeId) {
+    /// Both nodes must exist, the parent node must be an inner node, and it must
+    /// not be part of the node's own subtree.
+    ///
+    /// The existing node is the child node that is currently found at the new location,
+    /// which could be the node itself.
+    ///
+    /// Disconnects the node from its current parent node, if any. Removes and returns
+    /// the existing node if it is a different node.
+    fn attach_child_node(
+        &mut self,
+        parent_link: ParentLink<T>,
+        child_node_id: T::NodeId,
+        existing_node_id: Option<T::NodeId>,
+    ) -> Option<Self> {
         debug_assert_ne!(parent_link.node_id, child_node_id);
+        debug_assert_eq!(
+            existing_node_id,
+            self.get_node(parent_link.node_id)
+                .find_child(parent_link.path_segment.borrow())
+        );
         let child_node = self.nodes.get_mut(&child_node_id).expect("node exists");
-        SharedPointer::make_mut(child_node).parent = Some(parent_link.clone());
+        let old_parent_link = SharedPointer::make_mut(child_node)
+            .parent
+            .replace(parent_link.clone());
+        log::debug!("Attaching node {child_node_id}: {old_parent_link:?} -> {parent_link:?}");
+        // The node must be disconnected before removing the replaced node, which could
+        // be an ancestor. This also applies if the node is already at the desired
+        // location, because equal path segments are not necessarily identical, e.g. if
+        // they are case-insensitive.
+        if let Some(old_parent_link) = &old_parent_link {
+            remove_child(&mut self.nodes, old_parent_link);
+        }
+        let replaced_subtree = existing_node_id
+            .filter(|existing_node_id| *existing_node_id != child_node_id)
+            .and_then(|replaced_node_id| self.remove_subtree(replaced_node_id))
+            .map(|removed| removed.removed_subtree);
         insert_child(&mut self.nodes, parent_link, child_node_id);
+        replaced_subtree
     }
 
     /// Move a node with all its descendants.
@@ -747,16 +842,12 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         let new_parent_node = self
             .lookup_node(new_parent_node_id)
             .ok_or(MoveNodeError::ParentNotFound)?;
-        let old_parent_link = node.parent.clone().ok_or(MoveNodeError::RootNode)?;
-        let ParentLink {
-            path_segment: old_path_segment,
-            node_id: old_parent_node_id,
-        } = &old_parent_link;
+        let (_, old_parent_node_id) = node.parent().ok_or(MoveNodeError::RootNode)?;
         let NodeContent::Inner(new_parent_node) = &new_parent_node.content else {
             return Err(MoveNodeError::ParentIsLeaf);
         };
         // The current parent node is never part of the node's own subtree.
-        if new_parent_node_id != *old_parent_node_id
+        if new_parent_node_id != old_parent_node_id
             && (new_parent_node_id == node_id
                 || self
                     .ancestor_nodes(new_parent_node_id)
@@ -764,30 +855,50 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
         {
             return Err(MoveNodeError::OwnSubtree);
         }
-        // The node itself is found if it is already at the desired location. It must
-        // still be re-attached, because equal path segments are not necessarily
-        // identical, e.g. if they are case-insensitive.
-        let replaced_node_id = new_parent_node
-            .find_child(new_path_segment)
-            .filter(|replaced_node_id| *replaced_node_id != node_id);
+        let existing_node_id = new_parent_node.find_child(new_path_segment);
         let new_parent_link = ParentLink::new(new_parent_node_id, new_path_segment);
-        log::debug!(
-            "Moving node {node_id} from {old_path_segment:?} in {old_parent_node_id} to {new_path_segment:?} in {new_parent_node_id}",
-            new_path_segment = new_parent_link.path_segment
-        );
-        // The node must be detached before removing the replaced node, which
-        // could be an ancestor.
-        remove_child(&mut self.nodes, &old_parent_link);
-        let replaced_subtree = replaced_node_id
-            .and_then(|node_id| self.remove_subtree(node_id))
-            .map(
-                |SubtreeRemoved {
-                     parent_node_id: _,
-                     child_path_segment: _,
-                     removed_subtree,
-                 }| removed_subtree,
-            );
-        self.attach_child_node(new_parent_link, node_id);
+        let replaced_subtree = self.attach_child_node(new_parent_link, node_id, existing_node_id);
+        Ok(NodeMoved { replaced_subtree })
+    }
+
+    /// Rename a child node.
+    ///
+    /// Replaces the path segment between the parent node and its child node. The ids
+    /// of all nodes remain unchanged. Use [`Self::move_node()`] for renaming a node
+    /// by its id or for moving it to a different parent node.
+    ///
+    /// If the parent node already contains a different child node with the new path
+    /// segment then this node is removed from the tree together with all its descendants
+    /// and returned as [`NodeMoved::replaced_subtree`].
+    ///
+    /// The new path segment always replaces the old one, even if both are equal.
+    /// This matters if equal path segments could be distinguished, e.g. by their case.
+    ///
+    /// In case of an error, the tree remains unchanged.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`PathTreeTypes::path_segment_to_owned()`] returns a different
+    /// path segment. The tree remains unchanged.
+    pub fn rename_child(
+        &mut self,
+        parent_node_id: T::NodeId,
+        old_path_segment: &T::PathSegment,
+        new_path_segment: &T::PathSegment,
+    ) -> Result<NodeMoved<T, P>, RenameChildError> {
+        let parent_node = self
+            .lookup_node(parent_node_id)
+            .ok_or(RenameChildError::ParentNotFound)?;
+        let NodeContent::Inner(parent_node) = &parent_node.content else {
+            return Err(RenameChildError::ParentIsLeaf);
+        };
+        let child_node_id = parent_node
+            .find_child(old_path_segment)
+            .ok_or(RenameChildError::ChildNotFound)?;
+        let existing_node_id = parent_node.find_child(new_path_segment);
+        let new_parent_link = ParentLink::new(parent_node_id, new_path_segment);
+        let replaced_subtree =
+            self.attach_child_node(new_parent_link, child_node_id, existing_node_id);
         Ok(NodeMoved { replaced_subtree })
     }
 
@@ -860,7 +971,7 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// The parent node must exist, it must be an inner node, and it must not
     /// contain a child node with the same path segment. Use
-    /// [`Self::remove_subtree()`] for removing an existing child node beforehand.
+    /// [`Self::replace_subtree()`] for replacing an existing child node.
     ///
     /// The inserted nodes from the subtree will be assigned new ids
     /// that are generated by this tree.
@@ -894,12 +1005,68 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
                 subtree,
             });
         }
+        let parent_link = ParentLink::new(parent_node_id, child_path_segment);
+        let SubtreeReplaced {
+            child_node_id,
+            replaced_subtree,
+        } = self.attach_subtree(parent_link, subtree, None);
+        debug_assert!(replaced_subtree.is_none());
+        Ok(child_node_id)
+    }
+
+    /// Insert a subtree as a child node, replacing an existing child node.
+    ///
+    /// Works like [`Self::insert_subtree()`], but does not fail if the parent node
+    /// already contains a child node with the same path segment. Instead, this node is
+    /// removed from the tree together with all its descendants and returned as
+    /// [`SubtreeReplaced::replaced_subtree`]. The node ids in the replaced subtree
+    /// remain unchanged.
+    ///
+    /// The inserted nodes from the subtree will be assigned new ids
+    /// that are generated by this tree.
+    ///
+    /// In case of an error, the tree remains unchanged and the subtree is
+    /// returned back to the caller.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`NewNodeId`] generates an id that is already in use, including the
+    /// ids of the replaced nodes, or if [`PathTreeTypes::path_segment_to_owned()`]
+    /// returns a different path segment. The tree remains unchanged.
+    pub fn replace_subtree(
+        &mut self,
+        parent_node_id: T::NodeId,
+        child_path_segment: &T::PathSegment,
+        subtree: Self,
+    ) -> Result<SubtreeReplaced<T, P>, ReplaceSubtreeError<T, P>> {
+        let Some(parent_node) = self.lookup_node(parent_node_id) else {
+            return Err(ReplaceSubtreeError::ParentNotFound { subtree });
+        };
+        let NodeContent::Inner(parent_node) = &parent_node.content else {
+            return Err(ReplaceSubtreeError::ParentIsLeaf { subtree });
+        };
+        let existing_node_id = parent_node.find_child(child_path_segment);
+        let parent_link = ParentLink::new(parent_node_id, child_path_segment);
+        Ok(self.attach_subtree(parent_link, subtree, existing_node_id))
+    }
+
+    /// Insert the nodes of a subtree with new ids and connect them with the parent node.
+    ///
+    /// The parent node must exist and it must be an inner node.
+    ///
+    /// Removes and returns the existing node, i.e. the child node that is currently
+    /// found at the same location.
+    fn attach_subtree(
+        &mut self,
+        parent_link: ParentLink<T>,
+        subtree: Self,
+        existing_node_id: Option<T::NodeId>,
+    ) -> SubtreeReplaced<T, P> {
         let Self {
             root_node_id,
             nodes,
             new_node_id: _,
         } = subtree;
-        let parent_link = ParentLink::new(parent_node_id, child_path_segment);
         // Generate and check all new ids before modifying the tree.
         let mut unique_new_node_ids = HashSet::with_capacity(nodes.size());
         let new_node_ids = nodes
@@ -920,8 +1087,11 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
             self.nodes.insert_mut(node.id, SharedPointer::new(node));
         }
         let child_node_id = map_node_id(root_node_id);
-        self.attach_child_node(parent_link, child_node_id);
-        Ok(child_node_id)
+        let replaced_subtree = self.attach_child_node(parent_link, child_node_id, existing_node_id);
+        SubtreeReplaced {
+            child_node_id,
+            replaced_subtree,
+        }
     }
 
     /// Retain only the nodes that match the given predicate.

@@ -24,7 +24,8 @@ pub use self::path::{RootPath, SegmentedPath};
 mod tree;
 pub use self::tree::{
     InsertSubtreeError, InsertedOrUpdated, LeafNodeConflict, MoveNodeError, NewNodeId, NodeMoved,
-    NodePathResolved, PathTree, PathTreeTypes, SetChildError, SetValueError, SubtreeRemoved,
+    NodePathResolved, PathTree, PathTreeTypes, RenameChildError, ReplaceSubtreeError,
+    SetChildError, SetValueError, SubtreeRemoved, SubtreeReplaced,
 };
 
 #[cfg(feature = "sync")]
