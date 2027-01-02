@@ -37,5 +37,6 @@ Add the following header with the corresponding [SPDX short identifier](https://
 the top of each file:
 
 ```rust
+// SPDX-FileCopyrightText: The rpds-pathtree authors
 // SPDX-License-Identifier: MPL-2.0
 ```

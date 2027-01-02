@@ -562,6 +562,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// Panics if [`NewNodeId`] generates an id that is already in use or if
     /// [`PathTreeTypes::path_segment_to_owned()`] returns a different path segment.
+    /// Changes that have already been made along the path are not reverted, i.e. the
+    /// tree remains consistent but might contain some of the new inner nodes.
     pub fn ensure_inner_node<Q>(
         &mut self,
         path: &Q,
@@ -623,6 +625,8 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     ///
     /// Panics if [`NewNodeId`] generates an id that is already in use or if
     /// [`PathTreeTypes::path_segment_to_owned()`] returns a different path segment.
+    /// Changes that have already been made along the path are not reverted, i.e. the
+    /// tree remains consistent but might contain some of the new inner nodes.
     pub fn insert_or_update_node_value<Q>(
         &mut self,
         path: &Q,
@@ -1095,6 +1099,9 @@ impl<T: PathTreeTypes, P: SharedPointerKind> PathTree<T, P> {
     }
 
     /// Retain only the nodes that match the given predicate.
+    ///
+    /// Removing a node also removes all its descendants, even those that match the
+    /// predicate.
     ///
     /// The root node is always retained and cannot be removed.
     pub fn retain_nodes(&mut self, mut predicate: impl FnMut(&TreeNode<T, P>) -> bool) {
